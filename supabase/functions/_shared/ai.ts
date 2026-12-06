@@ -76,7 +76,7 @@ export function extractAiErrorDetail(rawBody: string, status: number): string {
 }
 
 function isPermanentAuthFailure(status: number, bodyText: string): boolean {
-  if (status === 401) return true;
+  if (status === 401 || status === 402) return true;
   if (status === 400 || status === 403) {
     const lower = bodyText.toLowerCase();
     return lower.includes("api_key_invalid") || lower.includes("api key not valid");
@@ -247,10 +247,13 @@ export async function requestJsonCompletion(opts: JsonCompletionOptions): Promis
   if (!resp.ok) {
     const detail = extractAiErrorDetail(bodyText, resp.status);
     console.error(`Gemini request failed: ${detail}`);
-    throw new AiError(
-      resp.status === 429 ? "AI is busy right now, please retry shortly" : "AI analysis failed",
-      resp.status === 429 ? 429 : 502,
-    );
+    const message =
+      resp.status === 402
+        ? "Gemini API credits are depleted — top up at ai.studio/projects or update GEMINI_API_KEY"
+        : resp.status === 429
+        ? "AI is busy right now, please retry shortly"
+        : "AI analysis failed";
+    throw new AiError(message, resp.status === 429 ? 429 : 502);
   }
 
   let content: unknown = null;
