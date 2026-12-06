@@ -36,9 +36,6 @@ jobs:
           java-version: 21
           cache: gradle
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Resolve Supabase URL & public key automatically
         id: sb
         env:
