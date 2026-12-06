@@ -1,0 +1,781 @@
+package com.tsuro.cals.ui
+
+import android.app.Application
+import android.net.Uri
+import android.provider.Settings
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.tsuro.cals.CalsApp
+import com.tsuro.cals.data.local.DailyCheckinEntity
+import com.tsuro.cals.data.local.FavoriteMealEntity
+import com.tsuro.cals.data.local.MealEntity
+import com.tsuro.cals.data.local.ProfileEntity
+import com.tsuro.cals.data.remote.AuthSession
+import com.tsuro.cals.data.remote.CoachAdviseResponseDto
+import com.tsuro.cals.data.remote.CoachContextDto
+import com.tsuro.cals.data.remote.CoachOptionDto
+import com.tsuro.cals.data.remote.MicroGapDto
+import com.tsuro.cals.data.remote.RemainingBudgetDto
+import com.tsuro.cals.domain.AdaptiveTdeeEngine
+import com.tsuro.cals.domain.CatalogFood
+import com.tsuro.cals.domain.DayTargets
+import com.tsuro.cals.domain.DailyEnergyPoint
+import com.tsuro.cals.domain.MealDraft
+import com.tsuro.cals.domain.MealItem
+import com.tsuro.cals.domain.MealMath
+import com.tsuro.cals.domain.MicronutrientRadar
+import com.tsuro.cals.domain.Nutrient
+import com.tsuro.cals.domain.NutrientAmounts
+import com.tsuro.cals.domain.RadarMealEntry
+import com.tsuro.cals.domain.RadarReport
+import com.tsuro.cals.domain.Supplements
+import com.tsuro.cals.domain.TdeeProfileInput
+import com.tsuro.cals.health.HealthConnectAvailability
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.io.File
+import java.time.LocalDate
+import java.time.LocalTime
+import kotlin.math.roundToInt
+
+data class MealCardModel(
+    val entity: MealEntity,
+    val draft: MealDraft,
+    val thumbFile: File?,
+)
+
+data class DeckUiState(
+    val initialized: Boolean = false,
+    val profile: ProfileEntity? = null,
+    val onboardingNeeded: Boolean = false,
+    val selectedDate: LocalDate = LocalDate.now(),
+    val isToday: Boolean = true,
+    val targets: DayTargets = AdaptiveTdeeEngine.compute(TdeeProfileInput(), emptyList(), LocalDate.now()),
+    val consumedKcal: Int = 0,
+    val consumedProteinG: Int = 0,
+    val consumedCarbsG: Int = 0,
+    val consumedFatG: Int = 0,
+    val consumedFiberG: Int = 0,
+    val consumedWaterMl: Int = 0,
+    val consumedCaffeineMg: Int = 0,
+    val meals: List<MealCardModel> = emptyList(),
+    val checkin: DailyCheckinEntity? = null,
+    val showHydrationPrompt: Boolean = false,
+    val radar: RadarReport = RadarReport(0, emptyList(), emptyList(), emptyList(), emptyList()),
+    val favorites: List<FavoriteMealEntity> = emptyList(),
+    val trainingGoals: List<String> = emptyList(),
+    val customGoals: List<String> = emptyList(),
+    val supplementStack: List<String> = emptyList(),
+)
+
+data class LogMealUiState(
+    val analyzing: Boolean = false,
+    val error: String? = null,
+    val editingMealId: String? = null,
+    val draft: MealDraft? = null,
+    val pendingThumbBytes: ByteArray? = null,
+    val liveTotals: NutrientAmounts = NutrientAmounts.ZERO,
+)
+
+data class CoachUiState(
+    val loading: Boolean = false,
+    val error: String? = null,
+    val activeMode: String = "gap",
+    val advice: CoachAdviseResponseDto? = null,
+)
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class CalsViewModel(application: Application) : AndroidViewModel(application) {
+    private val container = (application as CalsApp).container
+    val repo = container.repository
+    val catalog = container.catalog
+
+    val session: StateFlow<AuthSession?> = container.sessionStore.session
+
+    private val _authBusy = MutableStateFlow(false)
+    val authBusy: StateFlow<Boolean> = _authBusy.asStateFlow()
+
+    private val _authMessage = MutableStateFlow<String?>(null)
+    val authMessage: StateFlow<String?> = _authMessage.asStateFlow()
+
+    private val _syncing = MutableStateFlow(false)
+    val syncing: StateFlow<Boolean> = _syncing.asStateFlow()
+
+    private val _initialCloudChecked = MutableStateFlow(false)
+
+    private val _hcConnected = MutableStateFlow(false)
+    val hcConnected: StateFlow<Boolean> = _hcConnected.asStateFlow()
+
+    private val _selectedDate = MutableStateFlow(LocalDate.now())
+    val selectedDate: StateFlow<LocalDate> = _selectedDate.asStateFlow()
+
+    private val _logSheet = MutableStateFlow(LogMealUiState())
+    val logSheet: StateFlow<LogMealUiState> = _logSheet.asStateFlow()
+
+    private val _coachSheet = MutableStateFlow(CoachUiState())
+    val coachSheet: StateFlow<CoachUiState> = _coachSheet.asStateFlow()
+
+    private val _deleteBusy = MutableStateFlow(false)
+    val deleteBusy: StateFlow<Boolean> = _deleteBusy.asStateFlow()
+
+    private val _snackbarMessage = MutableStateFlow<String?>(null)
+    val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
+
+    val deckState: StateFlow<DeckUiState> = combine(
+        session,
+        _selectedDate,
+        _initialCloudChecked,
+    ) { sess, date, cloudChecked -> Triple(sess, date, cloudChecked) }
+        .flatMapLatest { (sess, date, cloudChecked) ->
+            if (sess == null) {
+                flowOf(DeckUiState(initialized = true))
+            } else {
+                val windowStart = date.minusDays(27)
+                combine(
+                    repo.observeProfile(sess.userId),
+                    repo.observeMealsInRange(sess.userId, windowStart, date),
+                    repo.observeCheckinsInRange(sess.userId, windowStart, date),
+                    repo.observeFavorites(sess.userId),
+                ) { profile, meals28, checkins28, favs ->
+                    buildDeckState(profile, meals28, checkins28, favs, date, cloudChecked)
+                }
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), DeckUiState())
+
+    init {
+        viewModelScope.launch {
+            session.collect { sess ->
+                if (sess != null) {
+                    _initialCloudChecked.value = false
+                    refreshAll()
+                    _initialCloudChecked.value = true
+                } else {
+                    _initialCloudChecked.value = false
+                }
+            }
+        }
+    }
+
+    private fun buildDeckState(
+        profile: ProfileEntity?,
+        meals28: List<MealEntity>,
+        checkins28: List<DailyCheckinEntity>,
+        favorites: List<FavoriteMealEntity>,
+        date: LocalDate,
+        cloudChecked: Boolean,
+    ): DeckUiState {
+        val trainingGoals = profile?.let { repo.decodeStringList(it.trainingGoalsJson) }.orEmpty()
+        val customGoals = profile?.let { repo.decodeStringList(it.customGoalsJson) }.orEmpty()
+        val supplements = profile?.let { repo.decodeStringList(it.supplementStackJson) }.orEmpty()
+
+        val mealsByDate = meals28.groupBy { it.dateKey }
+        val checkinsByDate = checkins28.associateBy { it.dateKey }
+
+        val energyPoints = (0L..27L).map { offset ->
+            val d = date.minusDays(27L - offset)
+            val key = d.toString()
+            val dayMeals = mealsByDate[key].orEmpty()
+            val ck = checkinsByDate[key]
+            DailyEnergyPoint(
+                date = d,
+                intakeKcal = dayMeals.sumOf { it.calories },
+                mealsCount = dayMeals.size,
+                scaleWeightKg = ck?.scaleWeightKg,
+            )
+        }
+
+        val todayCheckin = checkinsByDate[date.toString()]
+        val effectiveOverride = todayCheckin?.isTrainingDayOverride
+            ?: if ((todayCheckin?.exerciseMinutes ?: 0) >= 25) true else null
+
+        val tdeeInput = TdeeProfileInput(
+            sex = profile?.sex ?: "male",
+            birthYear = profile?.birthYear ?: 1992,
+            heightCm = profile?.heightCm ?: 175.0,
+            startWeightKg = profile?.startWeightKg ?: 75.0,
+            physiqueMode = profile?.physiqueMode ?: "maintain",
+            weeklyRatePct = profile?.weeklyRatePct ?: 0.5,
+            trainingGoals = trainingGoals,
+            trainingDaysMask = profile?.trainingDaysMask ?: 21,
+            isDeloadWeek = profile?.isDeloadWeek ?: false,
+        )
+        val targets = AdaptiveTdeeEngine.compute(
+            profile = tdeeInput,
+            history = energyPoints,
+            forDate = date,
+            isTrainingDayOverride = effectiveOverride,
+        )
+
+        val todayMealsRaw = mealsByDate[date.toString()].orEmpty()
+        val mealCards = todayMealsRaw.map { entity ->
+            MealCardModel(
+                entity = entity,
+                draft = repo.decodeMealDraft(entity),
+                thumbFile = container.thumbnailStore.fileForMeal(entity.id),
+            )
+        }
+
+        val radarStart = date.minusDays(6).toString()
+        val radarEntries = meals28
+            .filter { it.dateKey >= radarStart && it.dateKey <= date.toString() }
+            .map { m ->
+                val draft = repo.decodeMealDraft(m)
+                RadarMealEntry(
+                    date = runCatching { LocalDate.parse(m.dateKey) }.getOrDefault(date),
+                    title = m.title,
+                    catalogKeys = draft.items.mapNotNull { it.catalogKey },
+                    nutrients = repo.decodeMealNutrients(m),
+                )
+            }
+        val radar = MicronutrientRadar.analyze(
+            sex = profile?.sex ?: "male",
+            mealsInWindow = radarEntries,
+            supplementIds = supplements,
+            catalog = catalog,
+        )
+
+        val isToday = date == LocalDate.now()
+        val hasDinnerOrEvening = todayMealsRaw.any { it.mealType.equals("dinner", ignoreCase = true) } ||
+            (isToday && LocalTime.now().hour >= 18 && todayMealsRaw.isNotEmpty())
+        val showHydrationPrompt = todayCheckin?.hydrationStatus == null && hasDinnerOrEvening
+
+        val onboardingNeeded = cloudChecked && (profile == null || !profile.onboardingCompleted)
+
+        return DeckUiState(
+            initialized = cloudChecked || profile != null,
+            profile = profile,
+            onboardingNeeded = onboardingNeeded,
+            selectedDate = date,
+            isToday = isToday,
+            targets = targets,
+            consumedKcal = todayMealsRaw.sumOf { it.calories }.roundToInt(),
+            consumedProteinG = todayMealsRaw.sumOf { it.proteinG }.roundToInt(),
+            consumedCarbsG = todayMealsRaw.sumOf { it.carbsG }.roundToInt(),
+            consumedFatG = todayMealsRaw.sumOf { it.fatG }.roundToInt(),
+            consumedFiberG = todayMealsRaw.sumOf { it.fiberG }.roundToInt(),
+            consumedWaterMl = todayMealsRaw.sumOf { it.waterMl }.roundToInt(),
+            consumedCaffeineMg = todayMealsRaw.sumOf { it.caffeineMg }.roundToInt(),
+            meals = mealCards,
+            checkin = todayCheckin,
+            showHydrationPrompt = showHydrationPrompt,
+            radar = radar,
+            favorites = favorites,
+            trainingGoals = trainingGoals,
+            customGoals = customGoals,
+            supplementStack = supplements,
+        )
+    }
+
+    // ---- App Lifecycle & Sync ------------------------------------------------------------------
+
+    fun onAppForegrounded() {
+        if (session.value == null) return
+        refreshAll()
+    }
+
+    fun refreshAll() {
+        if (session.value == null) return
+        viewModelScope.launch {
+            _syncing.value = true
+            try {
+                _hcConnected.value = container.healthConnect.hasAnyPermission()
+                repo.syncHealthConnect()
+                repo.syncWithCloud()
+            } finally {
+                _syncing.value = false
+            }
+        }
+    }
+
+    fun onHealthPermissionsResult() {
+        viewModelScope.launch {
+            _hcConnected.value = container.healthConnect.hasAnyPermission()
+            repo.syncHealthConnect()
+        }
+    }
+
+    fun healthAvailability(): HealthConnectAvailability = container.healthConnect.availability()
+
+    fun consumeSnackbar() {
+        _snackbarMessage.value = null
+    }
+
+    // ---- Date Navigation -----------------------------------------------------------------------
+
+    fun stepDate(deltaDays: Long) {
+        val next = _selectedDate.value.plusDays(deltaDays)
+        val today = LocalDate.now()
+        _selectedDate.value = if (next.isAfter(today)) today else next
+    }
+
+    fun jumpToToday() {
+        _selectedDate.value = LocalDate.now()
+    }
+
+    // ---- Auth & Firebase Test Lab Guard --------------------------------------------------------
+
+    fun isFirebaseTestLab(): Boolean {
+        val flag = runCatching {
+            Settings.System.getString(getApplication<Application>().contentResolver, "firebase.test.lab")
+        }.getOrNull()
+        return flag == "true"
+    }
+
+    fun signIn(email: String, password: String) {
+        viewModelScope.launch {
+            _authBusy.value = true
+            _authMessage.value = null
+            repo.supabase.signInWithEmail(email, password)
+                .onFailure { _authMessage.value = it.message ?: "Sign-in failed" }
+            _authBusy.value = false
+        }
+    }
+
+    fun signUp(email: String, password: String) {
+        if (isFirebaseTestLab()) {
+            _authMessage.value = "Automated sign-up is disabled in Firebase Test Lab environments."
+            return
+        }
+        viewModelScope.launch {
+            _authBusy.value = true
+            _authMessage.value = null
+            repo.supabase.signUpWithEmail(email, password)
+                .onSuccess { signedInNow ->
+                    if (!signedInNow) {
+                        _authMessage.value = "Check your inbox to confirm your email, then sign in."
+                    }
+                }
+                .onFailure { _authMessage.value = it.message ?: "Sign-up failed" }
+            _authBusy.value = false
+        }
+    }
+
+    fun googleOAuthUrl(): String = repo.supabase.buildGoogleOAuthUrl()
+
+    fun onOAuthDeepLink(url: String) {
+        viewModelScope.launch {
+            _authBusy.value = true
+            _authMessage.value = null
+            repo.supabase.handleOAuthRedirect(url)
+                .onFailure { _authMessage.value = it.message ?: "Google sign-in failed" }
+            _authBusy.value = false
+        }
+    }
+
+    fun signOut() {
+        viewModelScope.launch {
+            repo.supabase.signOut()
+        }
+    }
+
+    fun deleteAccount(onDeleted: () -> Unit) {
+        viewModelScope.launch {
+            _deleteBusy.value = true
+            repo.deleteAccountAndData()
+                .onSuccess {
+                    _snackbarMessage.value = "Account and data permanently deleted."
+                    onDeleted()
+                }
+                .onFailure { err ->
+                    _snackbarMessage.value = err.message ?: "Could not delete account. Check connection and try again."
+                }
+            _deleteBusy.value = false
+        }
+    }
+
+    // ---- Onboarding & Plan Settings ------------------------------------------------------------
+
+    fun completeOnboarding(
+        sex: String,
+        birthYear: Int,
+        heightCm: Double,
+        weightKg: Double,
+        physiqueMode: String,
+        weeklyRatePct: Double,
+        trainingDaysMask: Int,
+        trainingGoals: List<String>,
+        customGoalText: String,
+    ) {
+        viewModelScope.launch {
+            val customList = customGoalText.lines().map { it.trim() }.filter { it.isNotEmpty() }
+            repo.updateProfile { cur ->
+                cur.copy(
+                    sex = sex,
+                    birthYear = birthYear.coerceIn(1930, LocalDate.now().year - 16),
+                    heightCm = heightCm.coerceIn(120.0, 230.0),
+                    startWeightKg = weightKg.coerceIn(35.0, 250.0),
+                    physiqueMode = physiqueMode,
+                    weeklyRatePct = weeklyRatePct,
+                    trainingDaysMask = trainingDaysMask,
+                    trainingGoalsJson = repo.encodeStringList(trainingGoals),
+                    customGoalsJson = repo.encodeStringList(customList),
+                    onboardingCompleted = true,
+                )
+            }
+            repo.setManualWeight(LocalDate.now(), weightKg)
+        }
+    }
+
+    fun updatePlanSettings(
+        sex: String,
+        birthYear: Int,
+        heightCm: Double,
+        physiqueMode: String,
+        weeklyRatePct: Double,
+        trainingDaysMask: Int,
+        isDeloadWeek: Boolean,
+        trainingGoals: List<String>,
+        customGoals: List<String>,
+        eveningReminderEnabled: Boolean,
+    ) {
+        viewModelScope.launch {
+            repo.updateProfile { cur ->
+                cur.copy(
+                    sex = sex,
+                    birthYear = birthYear.coerceIn(1930, LocalDate.now().year - 16),
+                    heightCm = heightCm.coerceIn(120.0, 230.0),
+                    physiqueMode = physiqueMode,
+                    weeklyRatePct = weeklyRatePct,
+                    trainingDaysMask = trainingDaysMask,
+                    isDeloadWeek = isDeloadWeek,
+                    trainingGoalsJson = repo.encodeStringList(trainingGoals),
+                    customGoalsJson = repo.encodeStringList(customGoals),
+                    eveningReminderEnabled = eveningReminderEnabled,
+                    onboardingCompleted = true,
+                )
+            }
+            _snackbarMessage.value = "Plan & preferences saved"
+        }
+    }
+
+    fun toggleSupplement(supplementId: String) {
+        viewModelScope.launch {
+            repo.updateProfile { cur ->
+                val current = repo.decodeStringList(cur.supplementStackJson).toMutableSet()
+                if (!current.add(supplementId)) current.remove(supplementId)
+                cur.copy(supplementStackJson = repo.encodeStringList(current.toList()))
+            }
+        }
+    }
+
+    fun setHydrationStatus(status: String?) {
+        viewModelScope.launch {
+            repo.setHydrationStatus(_selectedDate.value, status)
+        }
+    }
+
+    fun logScaleWeight(weightKg: Double) {
+        viewModelScope.launch {
+            repo.setManualWeight(_selectedDate.value, weightKg)
+            _snackbarMessage.value = "Logged ${String.format("%.1f", weightKg)} kg"
+        }
+    }
+
+    fun cycleTrainingDayOverride() {
+        val state = deckState.value
+        val nextOverride: Boolean = !state.targets.isTrainingDay
+        viewModelScope.launch {
+            repo.setTrainingDayOverride(state.selectedDate, nextOverride)
+        }
+    }
+
+    // ---- Log Meal Sheet State Machine ----------------------------------------------------------
+
+    fun resetLogSheet() {
+        _logSheet.value = LogMealUiState()
+    }
+
+    fun openMealForEdit(card: MealCardModel) {
+        val totals = MealMath.totals(card.draft, catalog)
+        _logSheet.value = LogMealUiState(
+            editingMealId = card.entity.id,
+            draft = card.draft,
+            pendingThumbBytes = null,
+            liveTotals = totals,
+        )
+    }
+
+    fun loadFavoriteIntoDraft(fav: FavoriteMealEntity) {
+        val draft = repo.decodeFavoriteDraft(fav)
+        val totals = MealMath.totals(draft, catalog)
+        _logSheet.value = LogMealUiState(
+            draft = draft,
+            liveTotals = totals,
+        )
+        viewModelScope.launch { repo.markFavoriteUsed(fav.id) }
+    }
+
+    fun startBlankManualDraft() {
+        val draft = MealDraft(title = "Custom meal", mealType = inferMealTypeNow(), source = "text")
+        _logSheet.value = LogMealUiState(draft = draft, liveTotals = NutrientAmounts.ZERO)
+    }
+
+    fun analyzeCapturedFile(file: File, mode: String, extraNotes: String) {
+        viewModelScope.launch {
+            _logSheet.update { it.copy(analyzing = true, error = null) }
+            val processed = container.thumbnailStore.processFromFile(file)
+            runCatching { file.delete() }
+            processed.fold(
+                onSuccess = { cap ->
+                    runMealAi(
+                        mode = mode,
+                        imageBase64 = cap.uploadJpegBase64,
+                        text = extraNotes.ifBlank { null },
+                        thumbBytes = cap.localThumbWebpBytes,
+                    )
+                },
+                onFailure = { err ->
+                    _logSheet.update { it.copy(analyzing = false, error = err.message ?: "Could not process photo") }
+                },
+            )
+        }
+    }
+
+    fun analyzePickedUri(uri: Uri, mode: String, extraNotes: String) {
+        viewModelScope.launch {
+            _logSheet.update { it.copy(analyzing = true, error = null) }
+            container.thumbnailStore.processFromUri(uri).fold(
+                onSuccess = { cap ->
+                    runMealAi(
+                        mode = mode,
+                        imageBase64 = cap.uploadJpegBase64,
+                        text = extraNotes.ifBlank { null },
+                        thumbBytes = cap.localThumbWebpBytes,
+                    )
+                },
+                onFailure = { err ->
+                    _logSheet.update { it.copy(analyzing = false, error = err.message ?: "Could not read image") }
+                },
+            )
+        }
+    }
+
+    fun analyzeTextDescription(text: String) {
+        if (text.isBlank()) return
+        viewModelScope.launch {
+            _logSheet.update { it.copy(analyzing = true, error = null) }
+            runMealAi(mode = "text", imageBase64 = null, text = text.trim(), thumbBytes = null)
+        }
+    }
+
+    private suspend fun runMealAi(
+        mode: String,
+        imageBase64: String?,
+        text: String?,
+        thumbBytes: ByteArray?,
+    ) {
+        val ctx = buildCoachContext()
+        repo.analyzeMealWithAi(
+            mode = mode,
+            imageBase64 = imageBase64,
+            text = text,
+            mealTypeHint = null,
+            context = ctx,
+        ).fold(
+            onSuccess = { draft ->
+                _logSheet.value = LogMealUiState(
+                    analyzing = false,
+                    draft = draft,
+                    pendingThumbBytes = thumbBytes,
+                    liveTotals = MealMath.totals(draft, catalog),
+                )
+            },
+            onFailure = { err ->
+                _logSheet.update {
+                    it.copy(analyzing = false, error = err.message ?: "AI meal analysis failed")
+                }
+            },
+        )
+    }
+
+    fun updateDraft(transform: (MealDraft) -> MealDraft) {
+        val cur = _logSheet.value.draft ?: return
+        val next = transform(cur)
+        _logSheet.update {
+            it.copy(draft = next, liveTotals = MealMath.totals(next, catalog))
+        }
+    }
+
+    fun addCatalogFoodToDraft(food: CatalogFood, grams: Double = 100.0) {
+        val n = food.nutrientsFor(grams)
+        val newItem = MealItem(
+            name = food.name,
+            catalogKey = food.key,
+            grams = grams,
+            kcal = n[Nutrient.KCAL],
+            proteinG = n[Nutrient.PROTEIN],
+            carbsG = n[Nutrient.CARBS],
+            fatG = n[Nutrient.FAT],
+            fiberG = n[Nutrient.FIBER],
+        )
+        val cur = _logSheet.value.draft ?: MealDraft(title = food.name, mealType = inferMealTypeNow(), source = "text")
+        val nextItems = cur.items + newItem
+        val nextTitle = if (cur.items.isEmpty() && (cur.title == "Custom meal" || cur.title == "Meal")) {
+            food.name
+        } else {
+            cur.title
+        }
+        val next = cur.copy(title = nextTitle, items = nextItems)
+        _logSheet.update { it.copy(draft = next, liveTotals = MealMath.totals(next, catalog)) }
+    }
+
+    fun commitDraftMeal(saveToFavorites: Boolean, onDone: () -> Unit) {
+        val st = _logSheet.value
+        val draft = st.draft ?: return
+        viewModelScope.launch {
+            repo.saveMeal(
+                existingId = st.editingMealId,
+                date = _selectedDate.value,
+                draft = draft,
+                pendingThumbWebp = st.pendingThumbBytes,
+            )
+            if (saveToFavorites) {
+                repo.saveFavorite(draft)
+            }
+            resetLogSheet()
+            onDone()
+        }
+    }
+
+    fun deleteMeal(mealId: String) {
+        viewModelScope.launch {
+            repo.deleteMeal(mealId)
+            _snackbarMessage.value = "Meal deleted"
+        }
+    }
+
+    fun deleteFavorite(favId: String) {
+        viewModelScope.launch { repo.deleteFavorite(favId) }
+    }
+
+    fun logCoachOptionQuick(option: CoachOptionDto) {
+        val draft = MealDraft(
+            title = option.title,
+            mealType = inferMealTypeNow(),
+            items = MealMath.resolveCatalogKeys(
+                listOf(
+                    MealItem(
+                        name = option.title,
+                        grams = 250.0,
+                        kcal = option.kcal.toDouble(),
+                        proteinG = option.proteinG.toDouble(),
+                        carbsG = option.carbsG.toDouble(),
+                        fatG = option.fatG.toDouble(),
+                        fiberG = option.fiberG.toDouble(),
+                    )
+                ),
+                catalog,
+            ),
+            source = "text",
+            coachNote = option.why,
+        )
+        viewModelScope.launch {
+            repo.saveMeal(existingId = null, date = _selectedDate.value, draft = draft)
+            _snackbarMessage.value = "Logged ${option.title}"
+        }
+    }
+
+    // ---- Coach Advisor Sheet -------------------------------------------------------------------
+
+    fun requestCoachGap() {
+        viewModelScope.launch {
+            _coachSheet.value = CoachUiState(loading = true, activeMode = "gap")
+            repo.askCoachWithAi("gap", null, null, buildCoachContext()).fold(
+                onSuccess = { _coachSheet.value = CoachUiState(loading = false, activeMode = "gap", advice = it) },
+                onFailure = { _coachSheet.value = CoachUiState(loading = false, activeMode = "gap", error = it.message) },
+            )
+        }
+    }
+
+    fun requestCoachAsk(question: String) {
+        if (question.isBlank()) return
+        viewModelScope.launch {
+            _coachSheet.value = CoachUiState(loading = true, activeMode = "ask")
+            repo.askCoachWithAi("ask", null, question.trim(), buildCoachContext()).fold(
+                onSuccess = { _coachSheet.value = CoachUiState(loading = false, activeMode = "ask", advice = it) },
+                onFailure = { _coachSheet.value = CoachUiState(loading = false, activeMode = "ask", error = it.message) },
+            )
+        }
+    }
+
+    fun requestCoachFromImageFile(file: File, mode: String, note: String) {
+        viewModelScope.launch {
+            _coachSheet.value = CoachUiState(loading = true, activeMode = mode)
+            val processed = container.thumbnailStore.processFromFile(file)
+            runCatching { file.delete() }
+            processed.fold(
+                onSuccess = { cap ->
+                    // Transiently forward JPEG base64 to Gemini; fridge/menu photos are not even saved as thumbnails.
+                    repo.askCoachWithAi(mode, cap.uploadJpegBase64, note.ifBlank { null }, buildCoachContext()).fold(
+                        onSuccess = { _coachSheet.value = CoachUiState(loading = false, activeMode = mode, advice = it) },
+                        onFailure = { _coachSheet.value = CoachUiState(loading = false, activeMode = mode, error = it.message) },
+                    )
+                },
+                onFailure = { err ->
+                    _coachSheet.value = CoachUiState(loading = false, activeMode = mode, error = err.message)
+                },
+            )
+        }
+    }
+
+    fun requestCoachFromUri(uri: Uri, mode: String, note: String) {
+        viewModelScope.launch {
+            _coachSheet.value = CoachUiState(loading = true, activeMode = mode)
+            container.thumbnailStore.processFromUri(uri).fold(
+                onSuccess = { cap ->
+                    repo.askCoachWithAi(mode, cap.uploadJpegBase64, note.ifBlank { null }, buildCoachContext()).fold(
+                        onSuccess = { _coachSheet.value = CoachUiState(loading = false, activeMode = mode, advice = it) },
+                        onFailure = { _coachSheet.value = CoachUiState(loading = false, activeMode = mode, error = it.message) },
+                    )
+                },
+                onFailure = { err ->
+                    _coachSheet.value = CoachUiState(loading = false, activeMode = mode, error = err.message)
+                },
+            )
+        }
+    }
+
+    private fun buildCoachContext(): CoachContextDto {
+        val d = deckState.value
+        val t = d.targets
+        return CoachContextDto(
+            physiqueMode = d.profile?.physiqueMode ?: "maintain",
+            trainingGoals = d.trainingGoals,
+            isTrainingDay = t.isTrainingDay,
+            isDeloadWeek = t.isDeloadWeek,
+            remaining = RemainingBudgetDto(
+                kcal = t.kcal - d.consumedKcal,
+                proteinG = t.proteinG - d.consumedProteinG,
+                carbsG = t.carbsG - d.consumedCarbsG,
+                fatG = t.fatG - d.consumedFatG,
+                fiberG = t.fiberG - d.consumedFiberG,
+            ),
+            customGoals = d.customGoals,
+            microGaps = d.radar.topGaps.take(6).map {
+                MicroGapDto(nutrient = it.nutrient.label, pctOfTarget = it.pctOfTarget)
+            },
+            recentMeals = d.meals.takeLast(6).map { it.entity.title },
+            supplements = d.supplementStack.mapNotNull { Supplements.byId(it)?.label },
+        )
+    }
+
+    private fun inferMealTypeNow(): String {
+        val h = LocalTime.now().hour
+        return when {
+            h in 5..10 -> "breakfast"
+            h in 11..14 -> "lunch"
+            h in 17..21 -> "dinner"
+            else -> "snack"
+        }
+    }
+}

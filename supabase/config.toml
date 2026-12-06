@@ -1,0 +1,13 @@
+project_id = "cals"
+
+# JWTs are verified inside each function via _shared/auth.ts requireAuthUser(),
+# which supports both legacy and asymmetric (publishable-key) signing.
+
+[functions.analyze-meal]
+verify_jwt = false
+
+[functions.coach-advise]
+verify_jwt = false
+
+[functions.delete-account]
+verify_jwt = false

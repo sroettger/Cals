@@ -1,0 +1,70 @@
+name: Deploy Supabase (Migrations & Edge Functions)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "supabase/**"
+      - "scripts/provision-supabase.mjs"
+      - ".github/workflows/deploy-supabase.yml"
+  pull_request:
+    paths:
+      - "supabase/**"
+      - "scripts/**"
+      - ".github/workflows/deploy-supabase.yml"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      - name: Provisioning script tests
+        run: node --test scripts/*.test.mjs
+
+      - name: Edge Function type check & unit tests
+        run: |
+          deno check --no-lock supabase/functions/*/index.ts
+          deno test --no-lock --allow-env supabase/functions/_shared/
+
+  deploy-supabase:
+    needs: test
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Provision or resolve Supabase project, apply SQL migrations & sync secrets
+        id: sb
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_PROJECT_ID: ${{ secrets.SUPABASE_PROJECT_ID }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          node scripts/provision-supabase.mjs --provision
+
+      - uses: supabase/setup-cli@v1
+        if: steps.sb.outputs.configured == 'true'
+        with:
+          version: latest
+
+      - name: Deploy all Supabase Edge Functions
+        if: steps.sb.outputs.configured == 'true'
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          PROJECT_ID: ${{ steps.sb.outputs.project_id }}
+        run: |
+          supabase functions deploy --yes --project-ref "$PROJECT_ID"

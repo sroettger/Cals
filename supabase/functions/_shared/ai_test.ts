@@ -1,0 +1,87 @@
+// Run with: deno test --allow-env supabase/functions/_shared/
+import { assert, assertEquals, assertRejects } from "https://deno.land/std@0.224.0/assert/mod.ts";
+import { AiError, DEFAULT_AI_MODEL, requestJsonCompletion } from "./ai.ts";
+
+type Captured = { url: string; body: Record<string, unknown> };
+
+function mockFetch(responses: Array<{ status: number; body: unknown }>, captured: Captured[]): typeof fetch {
+  let i = 0;
+  return ((url: string | URL | Request, init?: RequestInit) => {
+    captured.push({ url: String(url), body: JSON.parse(String(init?.body ?? "{}")) });
+    const r = responses[Math.min(i++, responses.length - 1)];
+    return Promise.resolve(
+      new Response(typeof r.body === "string" ? r.body : JSON.stringify(r.body), { status: r.status }),
+    );
+  }) as typeof fetch;
+}
+
+const okReply = (content: string) => ({ choices: [{ message: { content } }] });
+
+Deno.test("requestJsonCompletion sends multimodal JSON-mode request and parses fenced JSON", async () => {
+  const captured: Captured[] = [];
+  const out = await requestJsonCompletion({
+    system: "sys",
+    userText: "describe",
+    imageBase64: "/9j/AAAA",
+    apiKey: "test-key",
+    fetchImpl: mockFetch([{ status: 200, body: okReply('```json\n{"title":"Toast"}\n```') }], captured),
+  });
+  assertEquals(out, { title: "Toast" });
+  assertEquals(captured.length, 1);
+  assert(captured[0].url.includes("generativelanguage.googleapis.com/v1beta/openai/chat/completions"));
+  const body = captured[0].body as {
+    model: string;
+    response_format: { type: string };
+    messages: Array<{ role: string; content: unknown }>;
+  };
+  assertEquals(body.model, DEFAULT_AI_MODEL);
+  assertEquals(body.response_format, { type: "json_object" });
+  const userParts = body.messages[1].content as Array<{ type: string; image_url?: { url: string } }>;
+  assertEquals(userParts[1].type, "image_url");
+  assertEquals(userParts[1].image_url?.url, "data:image/jpeg;base64,/9j/AAAA");
+});
+
+Deno.test("requestJsonCompletion falls back to the next Gemini model on 404/429", async () => {
+  const captured: Captured[] = [];
+  const out = await requestJsonCompletion({
+    system: "s",
+    userText: "u",
+    apiKey: "k",
+    fetchImpl: mockFetch(
+      [
+        { status: 404, body: { error: { message: "model not found" } } },
+        { status: 200, body: okReply('{"ok":true}') },
+      ],
+      captured,
+    ),
+  });
+  assertEquals(out, { ok: true });
+  assertEquals(captured.length, 2);
+  assert(captured[0].body.model !== captured[1].body.model);
+});
+
+Deno.test("requestJsonCompletion maps upstream failures and garbage to AiError", async () => {
+  const err = await assertRejects(
+    () =>
+      requestJsonCompletion({
+        system: "s",
+        userText: "u",
+        apiKey: "k",
+        fetchImpl: mockFetch([{ status: 401, body: "bad key" }], []),
+      }),
+    AiError,
+  );
+  assertEquals((err as AiError).status, 502);
+
+  const err2 = await assertRejects(
+    () =>
+      requestJsonCompletion({
+        system: "s",
+        userText: "u",
+        apiKey: "k",
+        fetchImpl: mockFetch([{ status: 200, body: okReply("I cannot help with that.") }], []),
+      }),
+    AiError,
+  );
+  assertEquals((err2 as AiError).status, 502);
+});

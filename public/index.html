@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Cals — AI Nutrition &amp; Bio Coach</title>
+    <meta
+      name="description"
+      content="Cals is an AI nutrition and bio coach for Android: snap a meal, get macros and micronutrients, and adaptive targets that follow your training."
+    />
+    <meta name="theme-color" content="#0D1115" />
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0d1115;
+        --card: #151b21;
+        --border: #232c35;
+        --text: #eef2f5;
+        --muted: #9aa6b2;
+        --accent: #4be3a5;
+        --accent2: #ffb84d;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+        line-height: 1.6;
+      }
+      main {
+        max-width: 760px;
+        margin: 0 auto;
+        padding: 72px 20px 48px;
+      }
+      .logo {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+        font-size: 1.1rem;
+      }
+      .dot {
+        width: 14px;
+        height: 14px;
+        border-radius: 50%;
+        background: conic-gradient(var(--accent) 0 62%, var(--accent2) 62% 85%, #6aa8ff 85% 100%);
+      }
+      h1 {
+        font-size: clamp(2.1rem, 6vw, 3.2rem);
+        line-height: 1.1;
+        letter-spacing: -0.03em;
+        margin: 28px 0 14px;
+      }
+      h1 span {
+        color: var(--accent);
+      }
+      .lead {
+        color: var(--muted);
+        font-size: 1.1rem;
+        max-width: 600px;
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+        gap: 14px;
+        margin: 40px 0;
+      }
+      .card {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 16px;
+        padding: 18px 20px;
+      }
+      .card h2 {
+        font-size: 1rem;
+        margin: 0 0 6px;
+      }
+      .card p {
+        margin: 0;
+        color: var(--muted);
+        font-size: 0.93rem;
+      }
+      footer {
+        border-top: 1px solid var(--border);
+        margin-top: 32px;
+        padding-top: 20px;
+        color: var(--muted);
+        font-size: 0.85rem;
+        display: flex;
+        gap: 18px;
+        flex-wrap: wrap;
+      }
+      a {
+        color: var(--accent);
+        text-decoration: none;
+      }
+      a:hover {
+        text-decoration: underline;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div class="logo"><span class="dot" aria-hidden="true"></span>Cals</div>
+      <h1>Your AI nutrition &amp; <span>bio coach</span>.</h1>
+      <p class="lead">
+        Snap a meal, scan a label, or just type it. Cals estimates calories, macros and micronutrients, then adapts your
+        targets to your training days, recovery and real-world weight trend.
+      </p>
+
+      <section class="grid">
+        <div class="card">
+          <h2>📸 Photo-first logging</h2>
+          <p>One photo, a quick review card with ingredient steppers and 1–2 smart questions. Done in seconds.</p>
+        </div>
+        <div class="card">
+          <h2>🏋️ Training-aware targets</h2>
+          <p>Carb cycling for training, rest and deload days, plus an adaptive TDEE that learns from your weigh-ins.</p>
+        </div>
+        <div class="card">
+          <h2>🧪 Micronutrient radar</h2>
+          <p>7-day rolling coverage for electrolytes, minerals, vitamins, fiber and omega-3 — with grocery picks.</p>
+        </div>
+        <div class="card">
+          <h2>🤝 Proactive coach</h2>
+          <p>Close today's gap, plan from a fridge or menu photo, or ask anything. Grounded in your own goals.</p>
+        </div>
+        <div class="card">
+          <h2>❤️ Health Connect</h2>
+          <p>Optionally sync weight, sleep, steps, active energy and nutrition with Android Health Connect.</p>
+        </div>
+        <div class="card">
+          <h2>🔒 Private by design</h2>
+          <p>Meal photos are analyzed transiently and never stored on our servers. No ads, no data selling.</p>
+        </div>
+      </section>
+
+      <footer>
+        <span>&copy; 2026 Cals &middot; <code>com.tsuro.cals</code></span>
+        <a href="./privacy/">Privacy Policy</a>
+        <a href="./privacy/#delete-data">Account &amp; data deletion</a>
+      </footer>
+    </main>
+  </body>
+</html>

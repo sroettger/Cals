@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Privacy Policy &amp; Data Deletion — Cals</title>
+    <meta name="description" content="Privacy Policy, Health Connect data use, and Account/Data Deletion instructions for Cals (com.tsuro.cals)." />
+    <meta name="theme-color" content="#0D1115" />
+    <style>
+      :root {
+        color-scheme: dark;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: #0d1115;
+        color: #eef2f5;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+        line-height: 1.65;
+        padding: 48px 20px;
+      }
+      main {
+        max-width: 720px;
+        margin: 0 auto;
+      }
+      a {
+        color: #4be3a5;
+        text-decoration: none;
+      }
+      a:hover {
+        text-decoration: underline;
+      }
+      h1 {
+        font-size: 2rem;
+        line-height: 1.2;
+        margin: 8px 0 6px;
+        letter-spacing: -0.02em;
+      }
+      h2 {
+        font-size: 1.15rem;
+        margin: 30px 0 8px;
+        color: #ffffff;
+      }
+      p,
+      li,
+      td,
+      th {
+        color: #aab4be;
+        font-size: 0.96rem;
+      }
+      strong {
+        color: #dfe6ec;
+      }
+      .meta {
+        font-size: 0.82rem;
+        color: #7f8b97;
+        margin-bottom: 28px;
+      }
+      .card {
+        background: #151b21;
+        border: 1px solid #232c35;
+        border-radius: 16px;
+        padding: 20px 24px;
+        margin-top: 24px;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        margin: 8px 0;
+      }
+      th,
+      td {
+        text-align: left;
+        padding: 8px 10px;
+        border-bottom: 1px solid #232c35;
+        vertical-align: top;
+      }
+      th {
+        color: #dfe6ec;
+        font-weight: 600;
+      }
+      code {
+        color: #dfe6ec;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <a href="../">&larr; Cals</a>
+      <h1>Privacy Policy &amp; Data Deletion</h1>
+      <div class="meta">Effective date: December 6, 2026 &middot; App: Cals &middot; Package ID: <code>com.tsuro.cals</code></div>
+
+      <p>
+        Cals ("we", "the app") is an AI nutrition and fitness coaching app for Android. This policy explains what data
+        Cals processes, why, where it is stored, and how you can delete it. Cals is not a medical device and does not
+        provide medical advice.
+      </p>
+
+      <section>
+        <h2>1. Data we collect</h2>
+        <ul>
+          <li>
+            <strong>Account data:</strong> your email address and an authentication identifier (via Supabase Auth).
+          </li>
+          <li>
+            <strong>Profile &amp; goals:</strong> display name, sex, birth year, height, starting weight, physique goal
+            (cut / maintain / lean gain), weekly rate, training days and goals, deload status, optional free-text custom
+            goals, supplement stack, and reminder preferences.
+          </li>
+          <li>
+            <strong>Nutrition logs:</strong> meals you log (title, time, meal type, ingredients, calories, macros,
+            micronutrients, water and caffeine), favorite meals, and daily check-ins (hydration, weight, steps, sleep,
+            active energy).
+          </li>
+          <li>
+            <strong>Meal, label, fridge and menu photos:</strong> processed transiently for analysis only (see section 3).
+          </li>
+          <li><strong>Health Connect data:</strong> only the data types you explicitly grant (see section 2).</li>
+        </ul>
+      </section>
+
+      <section>
+        <h2>2. Health Connect</h2>
+        <p>
+          If you choose to connect Android Health Connect, Cals requests only the permissions below. You can grant or
+          revoke each permission at any time in the Health Connect app or in Cals &rarr; Settings.
+        </p>
+        <table>
+          <thead>
+            <tr>
+              <th>Data type</th>
+              <th>Access</th>
+              <th>Purpose</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Weight</td>
+              <td>Read</td>
+              <td>Track your weight trend (14-day EWMA) to compute your adaptive energy expenditure (TDEE).</td>
+            </tr>
+            <tr>
+              <td>Exercise sessions</td>
+              <td>Read</td>
+              <td>Detect training days automatically for training-aware carbohydrate targets.</td>
+            </tr>
+            <tr>
+              <td>Steps</td>
+              <td>Read</td>
+              <td>Surface daily activity context alongside your calorie budget.</td>
+            </tr>
+            <tr>
+              <td>Active calories burned</td>
+              <td>Read</td>
+              <td>Monitor active energy expenditure across training and rest days.</td>
+            </tr>
+            <tr>
+              <td>Sleep sessions</td>
+              <td>Read</td>
+              <td>Show recovery context and tailor coaching on low-sleep days.</td>
+            </tr>
+            <tr>
+              <td>Resting heart rate &amp; Heart rate variability (HRV)</td>
+              <td>Read</td>
+              <td>Display recovery readiness telemetry on your daily nutrition deck.</td>
+            </tr>
+            <tr>
+              <td>Nutrition</td>
+              <td>Write</td>
+              <td>Write meals you log in Cals (calories, macros, fiber, caffeine, vitamins, and minerals) to Health Connect.</td>
+            </tr>
+            <tr>
+              <td>Hydration</td>
+              <td>Write</td>
+              <td>Write water volume from beverages logged in Cals to Health Connect.</td>
+            </tr>
+          </tbody>
+        </table>
+        <p>
+          <strong>Limited use:</strong> Cals' use of information received from Health Connect adheres to the
+          <a href="https://support.google.com/googleplay/android-developer/answer/12991134" rel="noopener">Health Connect Permissions policy</a>,
+          including the Limited Use requirements. Health Connect data is used only to provide and improve the
+          user-facing nutrition and coaching features described above. It is never used for advertising, never sold,
+          never transferred to data brokers or information resellers, never used to determine credit-worthiness or for
+          lending, and is not read by humans except with your explicit consent, for security purposes, or to comply with
+          applicable law.
+        </p>
+      </section>
+
+      <section>
+        <h2>3. AI analysis and photos</h2>
+        <ul>
+          <li>
+            When you analyze a meal, nutrition label, fridge, or menu, the photo (or text) and a minimal coaching context
+            (e.g. remaining macros, training day, your custom goals) are sent over HTTPS to our Supabase Edge Function,
+            which forwards it to <strong>Google Gemini</strong> (Google AI) to produce an estimate.
+          </li>
+          <li>
+            <strong>Photos are processed transiently and are not stored on our servers.</strong> They are not written to
+            any database or file storage and are not logged. Google processes API requests under the
+            <a href="https://ai.google.dev/gemini-api/terms" rel="noopener">Gemini API Terms of Service</a>.
+          </li>
+          <li>
+            A small meal thumbnail is kept <strong>only on your device</strong> to display your meal timeline; it is
+            never uploaded to our database.
+          </li>
+          <li>AI estimates may be inaccurate. Always review and adjust portions before saving.</li>
+        </ul>
+      </section>
+
+      <section>
+        <h2>4. Storage &amp; security</h2>
+        <p>
+          Your account, profile, logs and check-ins are stored in a Supabase (PostgreSQL) database so they sync across
+          your devices. Row Level Security ensures each record can only be read or modified by its owner's
+          authenticated account. All traffic is encrypted in transit with TLS. A local copy is kept on your device for
+          offline use.
+        </p>
+      </section>
+
+      <section>
+        <h2>5. Sharing</h2>
+        <p>
+          Cals shows <strong>no ads</strong> and <strong>does not sell or rent personal data</strong>. Data is shared
+          only with the service providers needed to run the app: Supabase (database, authentication, edge functions)
+          and Google (Gemini AI analysis, Health Connect on your device), or when required by law.
+        </p>
+      </section>
+
+      <section>
+        <h2>6. Retention</h2>
+        <p>
+          Your data is kept while your account exists. Soft-deleted meals are retained only to keep your devices in sync
+          and are removed when your account is deleted.
+        </p>
+      </section>
+
+      <section id="delete-data" class="card">
+        <h2 style="margin-top: 0">7. Account &amp; data deletion</h2>
+        <p>You can permanently delete your account and all associated data at any time:</p>
+        <ul>
+          <li>
+            <strong>In the app:</strong> open <em>Settings (gear icon) &rarr; Delete account &amp; data</em> and confirm.
+            This immediately deletes your profile, meal logs, favorites, daily check-ins and your authentication
+            account from our servers. On-device data and thumbnails are erased at the same time.
+          </li>
+          <li>
+            <strong>By email:</strong> if you can no longer access the app, email the developer contact address shown
+            on the Cals Google Play Store listing from your account email address with the subject "Cals account
+            deletion". We will delete your data within 30 days.
+          </li>
+          <li>
+            Data previously written to Health Connect stays under your control in Health Connect and can be deleted
+            there.
+          </li>
+        </ul>
+      </section>
+
+      <section>
+        <h2>8. Children</h2>
+        <p>Cals is not directed to children under 16 and we do not knowingly collect their data.</p>
+      </section>
+
+      <section>
+        <h2>9. Changes &amp; contact</h2>
+        <p>
+          We will post updates to this page and change the effective date above. Questions: use the developer contact
+          email on the Cals Google Play Store listing, or open an issue at
+          <a href="https://github.com/sroettger/Cals/issues" rel="noopener">github.com/sroettger/Cals</a> (please do not
+          post personal data in public issues).
+        </p>
+      </section>
+    </main>
+  </body>
+</html>

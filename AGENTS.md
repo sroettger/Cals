@@ -1,0 +1,11 @@
+# Architecture rules
+- Meal, label, fridge and menu photos are never persisted server-side: Edge Functions forward them to Gemini in-memory only, never write them to tables or Storage, and never log image bytes (use `redactForLog` if a payload must be printed). Thumbnails live only on the device.
+- Edge Functions (`analyze-meal`, `coach-advise`) are the only Gemini callers; the Android app never holds an AI key. `GEMINI_API_KEY` is an Edge Function secret synced by `scripts/provision-supabase.mjs`.
+- All AI output passes through `_shared/nutrition.ts` normalizers before reaching the client; the JSON contracts in README.md are the API — change them only together with the Android parser.
+- `catalog_key` values must come from the client-supplied `catalog_keys` list (else `null`); every disambiguation chip has exactly one default with zero deltas.
+- Sync is last-writer-wins on a client-set `updated_at`; do not add `updated_at` triggers. Meals and favorites are soft-deleted via `deleted_at`.
+- Every user table has `user_id uuid references auth.users on delete cascade` and owner-only RLS (`auth.uid() = user_id`); `delete-account` must list every user-owned table.
+- Custom goals are prompt-only context: free text injected inside a delimited, sanitized "untrusted data" block; they never change targets, schemas, or override the medical safety rule.
+- Prompts always include the medical red-flag rule (blood, severe pain, fever, unexplained weight loss → advise a clinician).
+- Release signing and Play publishing go through `sroettger/android-publisher`; keep signing secrets out of this repo.
+- Do not edit applied migrations; add a new timestamped file under `supabase/migrations/`.

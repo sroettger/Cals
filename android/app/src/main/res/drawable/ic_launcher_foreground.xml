@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer macro arc (mint #4BE3A5) -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#4BE3A5"
+        android:strokeWidth="7.5"
+        android:strokeLineCap="round"
+        android:pathData="M73,37 A26,26 0 1,0 73,71" />
+    <!-- Secondary training carb arc (cyan #5CC8FF) -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#5CC8FF"
+        android:strokeWidth="5.5"
+        android:strokeLineCap="round"
+        android:pathData="M65,44 A16,16 0 1,0 65,64" />
+    <!-- Center spark dot -->
+    <path
+        android:fillColor="#FFB84D"
+        android:pathData="M54,49a5,5 0 1,1 0,10a5,5 0 1,1 0,-10z" />
+</vector>
