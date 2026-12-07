@@ -103,4 +103,52 @@ class MealMathAndCatalogTest {
         assertEquals(2, converted.items.size)
         assertEquals(20.0, converted.items.last().grams, 0.01)
     }
+
+    @Test
+    fun cocoaAndMatchaPowdersHaveAccurateServingSizesMicrosAndRadarBehavior() {
+        val cocoaHits = catalog.search("cocoa powder")
+        assertTrue("Expected cocoa_powder in search results", cocoaHits.any { it.key == "cocoa_powder" })
+        val cocoa = catalog["cocoa_powder"]!!
+        assertEquals(10.0, cocoa.defaultServingGrams(), 0.01)
+        assertTrue(cocoa.per100g[Nutrient.MAGNESIUM] > 400.0)
+        assertTrue(cocoa.per100g[Nutrient.IRON] > 10.0)
+        assertTrue(cocoa.per100g[Nutrient.CAFFEINE] > 150.0)
+
+        val matchaHits = catalog.search("matcha")
+        assertTrue("Expected matcha_powder in search results", matchaHits.any { it.key == "matcha_powder" })
+        val matcha = catalog["matcha_powder"]!!
+        assertEquals(3.0, matcha.defaultServingGrams(), 0.01)
+        assertTrue(matcha.per100g[Nutrient.CAFFEINE] > 2500.0)
+        assertTrue(matcha.per100g[Nutrient.VIT_K] > 200.0)
+
+        val banana = catalog["banana"]!!
+        assertEquals(120.0, banana.defaultServingGrams(), 0.01)
+
+        // Pairing matcha powder with plant iron (oats) triggers the polyphenol absorption synergy note,
+        // and condiment powders are never recommended as 120g grocery meals.
+        val oats = catalog["oats_dry"]!!
+        val mealNutrients = oats.nutrientsFor(60.0) + matcha.nutrientsFor(3.0)
+        val report = MicronutrientRadar.analyze(
+            sex = "male",
+            mealsInWindow = listOf(
+                RadarMealEntry(
+                    date = java.time.LocalDate.of(2026, 12, 6),
+                    title = "Matcha Overnight Oats",
+                    catalogKeys = listOf("oats_dry", "matcha_powder"),
+                    nutrients = mealNutrients,
+                )
+            ),
+            supplementIds = emptyList(),
+            catalog = catalog,
+        )
+        assertTrue(
+            "Condiments must not be recommended as grocery whole-food servings",
+            report.groceryPicks.none { it.food.category == "condiment" },
+        )
+        assertTrue(
+            "Matcha + plant-iron meal without Vitamin C should surface absorption note",
+            report.warnings.any { it.contains("Coffee/tea", ignoreCase = true) || it.contains("iron", ignoreCase = true) },
+        )
+    }
 }
+

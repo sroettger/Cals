@@ -254,26 +254,57 @@ class CalsRepository(
         enqueueWorker()
     }
 
-    suspend fun saveFavorite(draft: MealDraft) {
-        val uid = sessionStore.session.value?.userId ?: return
+    /**
+     * Creates a new Favorite or updates an existing active Favorite in place (matched by [existingFavoriteId]
+     * or case-insensitive title) so re-favoriting or editing never creates duplicates.
+     *
+     * @return true if an existing favorite was updated, false if a new favorite was created.
+     */
+    suspend fun saveOrUpdateFavorite(draft: MealDraft, existingFavoriteId: String? = null): Boolean {
+        val uid = sessionStore.session.value?.userId ?: return false
         val now = System.currentTimeMillis()
+        val cleanTitle = draft.title.trim().ifBlank { "Favorite meal" }
         val resolved = draft.copy(
+            title = cleanTitle,
             items = MealMath.resolveCatalogKeys(draft.items, catalog),
             source = "favorite",
         )
-        val fav = FavoriteMealEntity(
-            id = UUID.randomUUID().toString(),
-            userId = uid,
-            title = resolved.title.ifBlank { "Favorite meal" },
-            payloadJson = json.encodeToString(resolved),
-            useCount = 1,
-            deletedAtEpochMs = null,
-            updatedAtEpochMs = now,
-            dirty = true,
-            mutationSeq = nextSeq(),
-        )
+        val matched = existingFavoriteId
+            ?.let { dao.getFavoriteById(it) }
+            ?.takeIf { it.deletedAtEpochMs == null }
+            ?: dao.getActiveFavorites(uid).firstOrNull {
+                it.title.trim().equals(cleanTitle, ignoreCase = true)
+            }
+
+        val fav = if (matched != null) {
+            matched.copy(
+                title = cleanTitle,
+                payloadJson = json.encodeToString(resolved),
+                deletedAtEpochMs = null,
+                updatedAtEpochMs = now,
+                dirty = true,
+                mutationSeq = nextSeq(),
+            )
+        } else {
+            FavoriteMealEntity(
+                id = UUID.randomUUID().toString(),
+                userId = uid,
+                title = cleanTitle,
+                payloadJson = json.encodeToString(resolved),
+                useCount = 1,
+                deletedAtEpochMs = null,
+                updatedAtEpochMs = now,
+                dirty = true,
+                mutationSeq = nextSeq(),
+            )
+        }
         dao.upsertFavorite(fav)
         triggerSync()
+        return matched != null
+    }
+
+    suspend fun saveFavorite(draft: MealDraft) {
+        saveOrUpdateFavorite(draft, existingFavoriteId = null)
     }
 
     suspend fun markFavoriteUsed(favId: String) {

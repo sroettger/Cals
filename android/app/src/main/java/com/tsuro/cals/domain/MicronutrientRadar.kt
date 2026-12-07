@@ -57,6 +57,10 @@ object MicronutrientRadar {
         "latte_oat",
         "cappuccino",
         "tea_black_green",
+        "tea_black",
+        "green_tea",
+        "matcha_powder",
+        "matcha_latte",
     )
     private val PLANT_IRON_CATEGORIES = setOf("legume", "vegetable", "grain", "nut_seed")
 

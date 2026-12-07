@@ -31,6 +31,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Verified
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -109,7 +110,9 @@ fun LogMealSheet(
     val handleRequestClose = {
         when {
             state.analyzing -> Unit // Prevent accidental back gesture mid-analysis
-            state.draft != null && state.editingMealId == null -> showClosePrompt = true
+            state.draft != null && state.editingMealId == null && state.editingFavoriteTemplateId == null -> {
+                showClosePrompt = true
+            }
             else -> {
                 viewModel.onLogMealModalClosed()
                 onDismiss()
@@ -164,11 +167,17 @@ fun LogMealSheet(
                 }
             }
         } else {
+            val curDraft = state.draft!!
+            val hasMatchingFav = state.sourceFavoriteId != null || favorites.any {
+                it.title.trim().equals(curDraft.title.trim(), ignoreCase = true)
+            }
             InteractiveReviewScreen(
                 viewModel = viewModel,
-                draft = state.draft!!,
+                draft = curDraft,
                 totals = state.liveTotals,
-                isEditing = state.editingMealId != null,
+                isEditingMeal = state.editingMealId != null,
+                isEditingFavoriteTemplate = state.editingFavoriteTemplateId != null,
+                hasMatchingFavorite = hasMatchingFav,
                 onRequestClose = handleRequestClose,
                 onSaved = onDismiss,
             )
@@ -360,7 +369,7 @@ private fun CaptureInputStep(
         "favorites" -> {
             if (favorites.isEmpty()) {
                 Text(
-                    text = "No favorite meals saved yet. Check 'Save to Favorites' on any meal review card for one-tap logging.",
+                    text = "No favorite meals saved yet. Tap the ★ icon on any meal in your history or check 'Save to Favorites' on a meal review card.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = CalsMuted,
                 )
@@ -378,20 +387,25 @@ private fun CaptureInputStep(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    .padding(start = 14.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(fav.title, fontWeight = FontWeight.SemiBold)
                                     Text(
-                                        "Used ${fav.useCount}× · Tap to review & log",
+                                        "Used ${fav.useCount}× · Tap to log, pencil to edit",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = CalsMuted,
                                     )
                                 }
-                                IconButton(onClick = { viewModel.deleteFavorite(fav.id) }) {
-                                    Icon(Icons.Outlined.DeleteOutline, contentDescription = "Remove", tint = CalsMuted)
+                                Row {
+                                    IconButton(onClick = { viewModel.openFavoriteForTemplateEdit(fav) }) {
+                                        Icon(Icons.Outlined.Edit, contentDescription = "Edit Favorite", tint = CalsMint)
+                                    }
+                                    IconButton(onClick = { viewModel.deleteFavorite(fav.id) }) {
+                                        Icon(Icons.Outlined.DeleteOutline, contentDescription = "Remove", tint = CalsMuted)
+                                    }
                                 }
                             }
                         }
@@ -408,7 +422,9 @@ private fun InteractiveReviewScreen(
     viewModel: CalsViewModel,
     draft: MealDraft,
     totals: NutrientAmounts,
-    isEditing: Boolean,
+    isEditingMeal: Boolean,
+    isEditingFavoriteTemplate: Boolean,
+    hasMatchingFavorite: Boolean,
     onRequestClose: () -> Unit,
     onSaved: () -> Unit,
 ) {
@@ -417,7 +433,13 @@ private fun InteractiveReviewScreen(
     var confirmRetake by remember { mutableStateOf(false) }
 
     val searchHits = remember(searchQuery) {
-        if (searchQuery.length >= 2) viewModel.catalog.search(searchQuery, limit = 5) else emptyList()
+        if (searchQuery.length >= 2) viewModel.catalog.search(searchQuery, limit = 6) else emptyList()
+    }
+
+    val headerTitle = when {
+        isEditingFavoriteTemplate -> "Edit Favorite"
+        isEditingMeal -> "Edit Meal"
+        else -> "Review Meal"
     }
 
     Column(
@@ -428,10 +450,10 @@ private fun InteractiveReviewScreen(
             .imePadding(),
     ) {
         TopHeaderBar(
-            title = if (isEditing) "Edit Meal" else "Review Meal",
+            title = headerTitle,
             onBack = onRequestClose,
             trailing = {
-                if (!isEditing) {
+                if (!isEditingMeal && !isEditingFavoriteTemplate) {
                     TextButton(onClick = { confirmRetake = true }) {
                         Text("Retake", color = CalsMuted)
                     }
@@ -573,25 +595,21 @@ private fun InteractiveReviewScreen(
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it.take(50) },
-                label = { Text("Add USDA ingredient (e.g. whey protein, olive oil, oats)") },
+                label = { Text("Add USDA ingredient (e.g. banana, cocoa powder, matcha)") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
             if (searchHits.isNotEmpty()) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     searchHits.forEach { food ->
-                        val defaultG = when (food.category) {
-                            "fat_oil" -> 14.0
-                            "nut_seed" -> 28.0
-                            else -> if (food.key.contains("protein") || food.key.contains("whey")) 25.0 else 100.0
-                        }
+                        val defaultG = food.defaultServingGrams()
                         FilterChip(
                             selected = false,
                             onClick = {
                                 viewModel.addCatalogFoodToDraft(food, grams = defaultG)
                                 searchQuery = ""
                             },
-                            label = { Text("+ ${food.name}") },
+                            label = { Text("+ ${food.name} (${defaultG.roundToInt()}g)") },
                         )
                     }
                 }
@@ -625,13 +643,20 @@ private fun InteractiveReviewScreen(
                 }
             }
 
-            if (!isEditing) {
+            if (!isEditingFavoriteTemplate) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.clickable { saveFavorite = !saveFavorite },
                 ) {
                     Checkbox(checked = saveFavorite, onCheckedChange = { saveFavorite = it })
-                    Text("Save to Favorites for 1-tap repeat logging", style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        text = if (hasMatchingFavorite) {
+                            "Update \"${draft.title.ifBlank { "Favorite" }}\" in Favorites with these changes"
+                        } else {
+                            "Save to Favorites for 1-tap repeat logging"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                 }
             }
 
@@ -647,7 +672,7 @@ private fun InteractiveReviewScreen(
                     .padding(horizontal = 20.dp, vertical = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                if (isEditing) {
+                if (isEditingMeal) {
                     OutlinedButton(
                         onClick = {
                             val id = viewModel.logSheet.value.editingMealId
@@ -670,7 +695,12 @@ private fun InteractiveReviewScreen(
                         .weight(1f)
                         .height(50.dp),
                 ) {
-                    Text(if (isEditing) "Update Meal" else "Save Meal", fontWeight = FontWeight.SemiBold)
+                    val saveLabel = when {
+                        isEditingFavoriteTemplate -> "Save Favorite"
+                        isEditingMeal -> "Update Meal"
+                        else -> "Save Meal"
+                    }
+                    Text(saveLabel, fontWeight = FontWeight.SemiBold)
                 }
             }
         }

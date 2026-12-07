@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.AddAPhoto
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.ChevronLeft
@@ -29,6 +30,7 @@ import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Restaurant
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -254,8 +256,13 @@ fun DeckScreen(
                     }
                 } else {
                     items(deckState.meals, key = { it.entity.id }) { card ->
+                        val isFavorited = deckState.favorites.any {
+                            it.title.trim().equals(card.entity.title.trim(), ignoreCase = true)
+                        }
                         MealTimelineCard(
                             card = card,
+                            isFavorited = isFavorited,
+                            onFavoriteClick = { viewModel.saveMealCardToFavorites(card) },
                             onClick = {
                                 viewModel.openMealForEdit(card)
                                 activeSheet = ActiveSheet.LOG_MEAL
@@ -708,6 +715,8 @@ private fun EmptyMealsCard(
 @Composable
 private fun MealTimelineCard(
     card: MealCardModel,
+    isFavorited: Boolean,
+    onFavoriteClick: () -> Unit,
     onClick: () -> Unit,
 ) {
     val m = card.entity
@@ -726,8 +735,8 @@ private fun MealTimelineCard(
         border = BorderStroke(1.dp, CalsBorder),
     ) {
         Row(
-            modifier = Modifier.padding(14.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.padding(start = 14.dp, top = 12.dp, bottom = 12.dp, end = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (card.thumbFile != null) {
@@ -787,6 +796,14 @@ private fun MealTimelineCard(
                         maxLines = 2,
                     )
                 }
+            }
+
+            IconButton(onClick = onFavoriteClick) {
+                Icon(
+                    imageVector = if (isFavorited) Icons.Filled.Star else Icons.Outlined.StarOutline,
+                    contentDescription = if (isFavorited) "Update Favorite" else "Save to Favorites",
+                    tint = if (isFavorited) CalsMint else CalsMuted,
+                )
             }
         }
     }

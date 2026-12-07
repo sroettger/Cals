@@ -11,6 +11,25 @@ data class CatalogFood(
 ) {
     fun nutrientsFor(grams: Double): NutrientAmounts = per100g.scaled(grams.coerceAtLeast(0.0) / 100.0)
     val isBeverage: Boolean get() = category == "beverage"
+
+    /** Sensible initial serving size when manually adding an ingredient chip. */
+    fun defaultServingGrams(): Double = when {
+        key in setOf("matcha_powder", "cinnamon_ground", "turmeric_ground", "salt") -> 3.0
+        key == "psyllium_husk" -> 5.0
+        key in setOf("cocoa_powder", "nutritional_yeast") -> 10.0
+        key in setOf("chia_seeds", "flaxseed_ground", "hemp_seeds", "cacao_nibs", "coconut_shredded", "peanut_butter_powder") -> 15.0
+        key in setOf("honey", "maple_syrup", "agave_syrup", "jam") -> 15.0
+        key.contains("protein") && category == "protein" -> 25.0
+        key == "collagen_peptides" -> 15.0
+        key == "oats_dry" -> 60.0
+        key == "banana" -> 120.0
+        key == "espresso" -> 60.0
+        category == "fat_oil" -> 14.0
+        category == "condiment" -> 15.0
+        category == "nut_seed" -> 28.0
+        category == "beverage" -> 240.0
+        else -> 100.0
+    }
 }
 
 /**

@@ -81,6 +81,8 @@ data class LogMealUiState(
     val analyzing: Boolean = false,
     val error: String? = null,
     val editingMealId: String? = null,
+    val sourceFavoriteId: String? = null,
+    val editingFavoriteTemplateId: String? = null,
     val draft: MealDraft? = null,
     val pendingThumbBytes: ByteArray? = null,
     val liveTotals: NutrientAmounts = NutrientAmounts.ZERO,
@@ -176,8 +178,12 @@ class CalsViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    private fun persistPendingDraft(editingMealId: String?, draft: MealDraft?) {
-        if (editingMealId != null) return
+    private fun persistPendingDraft(
+        editingMealId: String?,
+        draft: MealDraft?,
+        editingFavoriteTemplateId: String? = null,
+    ) {
+        if (editingMealId != null || editingFavoriteTemplateId != null) return
         val encoded = draft?.let { runCatching { repo.json.encodeToString(MealDraft.serializer(), it) }.getOrNull() }
         container.sessionStore.savePendingDraftJson(encoded)
     }
@@ -509,15 +515,17 @@ class CalsViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Opens Log Meal while preserving any existing unsaved draft so work is never lost. */
     fun prepareNewMealEntry() {
-        if (_logSheet.value.editingMealId != null) {
+        val st = _logSheet.value
+        if (st.editingMealId != null || st.editingFavoriteTemplateId != null) {
             _logSheet.value = LogMealUiState()
             restorePersistedDraft()
         }
     }
 
-    /** If closing an edit of an already-saved meal without saving, clear edit state; keep new unsaved drafts safe. */
+    /** If closing an edit of an already-saved meal or favorite template without saving, clear edit state; keep new unsaved drafts safe. */
     fun onLogMealModalClosed() {
-        if (_logSheet.value.editingMealId != null) {
+        val st = _logSheet.value
+        if (st.editingMealId != null || st.editingFavoriteTemplateId != null) {
             _logSheet.value = LogMealUiState()
             restorePersistedDraft()
         }
@@ -543,11 +551,37 @@ class CalsViewModel(application: Application) : AndroidViewModel(application) {
         val draft = repo.decodeFavoriteDraft(fav)
         val totals = MealMath.totals(draft, catalog)
         _logSheet.value = LogMealUiState(
+            sourceFavoriteId = fav.id,
             draft = draft,
             liveTotals = totals,
         )
         persistPendingDraft(editingMealId = null, draft = draft)
         viewModelScope.launch { repo.markFavoriteUsed(fav.id) }
+    }
+
+    /** Opens a saved Favorite directly for editing its template ingredients/grams without logging a meal. */
+    fun openFavoriteForTemplateEdit(fav: FavoriteMealEntity) {
+        val draft = repo.decodeFavoriteDraft(fav)
+        val totals = MealMath.totals(draft, catalog)
+        _logSheet.value = LogMealUiState(
+            editingFavoriteTemplateId = fav.id,
+            sourceFavoriteId = fav.id,
+            draft = draft,
+            liveTotals = totals,
+        )
+    }
+
+    /** One-tap Save / Update Favorite directly from any meal card in the history timeline. */
+    fun saveMealCardToFavorites(card: MealCardModel) {
+        viewModelScope.launch {
+            val updatedExisting = repo.saveOrUpdateFavorite(card.draft)
+            val title = card.entity.title.ifBlank { "Meal" }
+            _snackbarMessage.value = if (updatedExisting) {
+                "Updated \"$title\" in Favorites"
+            } else {
+                "Saved \"$title\" to Favorites"
+            }
+        }
     }
 
     fun startBlankManualDraft() {
@@ -642,14 +676,18 @@ class CalsViewModel(application: Application) : AndroidViewModel(application) {
         _logSheet.update {
             it.copy(draft = next, liveTotals = MealMath.totals(next, catalog))
         }
-        persistPendingDraft(editingMealId = st.editingMealId, draft = next)
+        persistPendingDraft(
+            editingMealId = st.editingMealId,
+            draft = next,
+            editingFavoriteTemplateId = st.editingFavoriteTemplateId,
+        )
     }
 
     fun convertChipToIngredient(chipId: String) {
         updateDraft { cur -> MealMath.convertChipToIngredient(cur, chipId, catalog) }
     }
 
-    fun addCatalogFoodToDraft(food: CatalogFood, grams: Double = 100.0) {
+    fun addCatalogFoodToDraft(food: CatalogFood, grams: Double = food.defaultServingGrams()) {
         val n = food.nutrientsFor(grams)
         val newItem = MealItem(
             name = food.name,
@@ -671,13 +709,26 @@ class CalsViewModel(application: Application) : AndroidViewModel(application) {
         }
         val next = cur.copy(title = nextTitle, items = nextItems)
         _logSheet.update { it.copy(draft = next, liveTotals = MealMath.totals(next, catalog)) }
-        persistPendingDraft(editingMealId = st.editingMealId, draft = next)
+        persistPendingDraft(
+            editingMealId = st.editingMealId,
+            draft = next,
+            editingFavoriteTemplateId = st.editingFavoriteTemplateId,
+        )
     }
 
     fun commitDraftMeal(saveToFavorites: Boolean, onDone: () -> Unit) {
         val st = _logSheet.value
         val draft = st.draft ?: return
         viewModelScope.launch {
+            if (st.editingFavoriteTemplateId != null) {
+                repo.saveOrUpdateFavorite(draft, existingFavoriteId = st.editingFavoriteTemplateId)
+                _snackbarMessage.value = "Updated \"${draft.title.ifBlank { "Favorite" }}\" in Favorites"
+                _logSheet.value = LogMealUiState()
+                restorePersistedDraft()
+                onDone()
+                return@launch
+            }
+
             repo.saveMeal(
                 existingId = st.editingMealId,
                 date = _selectedDate.value,
@@ -685,7 +736,7 @@ class CalsViewModel(application: Application) : AndroidViewModel(application) {
                 pendingThumbWebp = st.pendingThumbBytes,
             )
             if (saveToFavorites) {
-                repo.saveFavorite(draft)
+                repo.saveOrUpdateFavorite(draft, existingFavoriteId = st.sourceFavoriteId)
             }
             if (st.editingMealId == null) {
                 container.sessionStore.savePendingDraftJson(null)

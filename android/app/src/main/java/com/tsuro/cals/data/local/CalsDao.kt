@@ -101,6 +101,9 @@ interface CalsDao {
     )
     fun observeFavorites(userId: String): Flow<List<FavoriteMealEntity>>
 
+    @Query("SELECT * FROM favorite_meals WHERE userId = :userId AND deletedAtEpochMs IS NULL")
+    suspend fun getActiveFavorites(userId: String): List<FavoriteMealEntity>
+
     @Query("SELECT * FROM favorite_meals WHERE id = :id LIMIT 1")
     suspend fun getFavoriteById(id: String): FavoriteMealEntity?
 
