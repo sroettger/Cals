@@ -1,6 +1,8 @@
 package com.tsuro.cals.ui.sheets
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -60,7 +62,10 @@ fun CoachAdvisorSheet(
     initialMode: String = "gap",
     onDismiss: () -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { it != androidx.compose.material3.SheetValue.Hidden },
+    )
     val coachState by viewModel.coachSheet.collectAsState()
     var mode by remember { mutableStateOf(initialMode) }
     var question by remember { mutableStateOf("") }
@@ -75,6 +80,7 @@ fun CoachAdvisorSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        dragHandle = null,
         containerColor = CalsSurface,
     ) {
         Column(
@@ -83,10 +89,22 @@ fun CoachAdvisorSheet(
                 .navigationBarsPadding()
                 .imePadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 8.dp),
+                .padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Text("AI Nutrition Coach", style = MaterialTheme.typography.headlineSmall)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("AI Nutrition Coach", style = MaterialTheme.typography.headlineSmall)
+                androidx.compose.material3.IconButton(onClick = onDismiss) {
+                    androidx.compose.material3.Icon(
+                        androidx.compose.material.icons.Icons.Outlined.Close,
+                        contentDescription = "Close",
+                    )
+                }
+            }
 
             val remKcal = deckState.targets.kcal - deckState.consumedKcal
             val remP = deckState.targets.proteinG - deckState.consumedProteinG

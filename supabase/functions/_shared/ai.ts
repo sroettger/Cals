@@ -220,7 +220,9 @@ export interface JsonCompletionOptions {
 
 /**
  * Sends a (optionally multimodal) JSON-mode chat completion and returns the parsed object.
- * Throws AiError with an HTTP-ish status on upstream failures or unparseable replies.
+ * Uses max_tokens >= 8192 and reasoning_effort = "low" on Gemini 3.x thinking models so hidden
+ * thinking tokens never starve or truncate the JSON output, and retries once on a fallback model
+ * if the first reply is still unparseable.
  */
 export async function requestJsonCompletion(opts: JsonCompletionOptions): Promise<Record<string, unknown>> {
   const userContent: ChatContentPart[] = [{ type: "text", text: opts.userText }];
@@ -231,50 +233,76 @@ export async function requestJsonCompletion(opts: JsonCompletionOptions): Promis
     { role: "user", content: userContent },
   ];
 
-  const resp = await callAiChatCompletions(
-    {
-      model: opts.model,
+  const endpoint = Deno.env.get("AI_BASE_URL")?.trim() || DEFAULT_AI_URL;
+  const isGeminiEndpoint = endpoint.includes("generativelanguage.googleapis.com");
+  const effectiveMaxTokens = Math.max(opts.maxTokens ?? 8192, 8192);
+
+  const attemptOnce = async (modelOverride?: string, tempOverride?: number) => {
+    const reqPayload: Record<string, unknown> = {
+      model: modelOverride ?? opts.model,
       messages,
-      temperature: opts.temperature ?? 0.2,
-      max_tokens: opts.maxTokens ?? 2048,
+      temperature: tempOverride ?? opts.temperature ?? 0.2,
+      max_tokens: effectiveMaxTokens,
       response_format: { type: "json_object" },
-    },
-    opts.apiKey,
-    opts.fetchImpl ?? fetch,
-  );
-
-  const bodyText = await resp.text();
-  if (!resp.ok) {
-    const detail = extractAiErrorDetail(bodyText, resp.status);
-    console.error(`Gemini request failed: ${detail}`);
-    const message =
-      resp.status === 402
-        ? "Gemini API credits are depleted — top up at ai.studio/projects or update GEMINI_API_KEY"
-        : resp.status === 429
-        ? "AI is busy right now, please retry shortly"
-        : "AI analysis failed";
-    throw new AiError(message, resp.status === 429 ? 429 : 502);
-  }
-
-  let content: unknown = null;
-  try {
-    const parsed = JSON.parse(bodyText) as {
-      choices?: Array<{ message?: { content?: unknown } }>;
     };
-    content = parsed.choices?.[0]?.message?.content;
-    if (Array.isArray(content)) {
-      content = content
-        .map((p) => (p && typeof p === "object" && "text" in p ? String((p as { text: unknown }).text) : ""))
-        .join("");
+    if (isGeminiEndpoint) {
+      reqPayload.reasoning_effort = "low";
     }
-  } catch {
-    content = null;
-  }
 
-  const obj = extractJsonObject(content);
-  if (!obj) {
-    console.error("Gemini reply was not valid JSON", { chars: typeof content === "string" ? content.length : 0 });
-    throw new AiError("AI returned an unreadable answer, please retry", 502);
-  }
-  return obj;
+    const resp = await callAiChatCompletions(
+      reqPayload,
+      opts.apiKey,
+      opts.fetchImpl ?? fetch,
+    );
+
+    const bodyText = await resp.text();
+    if (!resp.ok) {
+      const detail = extractAiErrorDetail(bodyText, resp.status);
+      console.error(`Gemini request failed: ${detail}`);
+      const message =
+        resp.status === 402
+          ? "Gemini API credits are depleted — top up at ai.studio/projects or update GEMINI_API_KEY"
+          : resp.status === 429
+          ? "AI is busy right now, please retry shortly"
+          : "AI analysis failed";
+      throw new AiError(message, resp.status === 429 ? 429 : 502);
+    }
+
+    let content: unknown = null;
+    let finishReason: unknown = null;
+    try {
+      const parsed = JSON.parse(bodyText) as {
+        choices?: Array<{ finish_reason?: unknown; message?: { content?: unknown } }>;
+      };
+      finishReason = parsed.choices?.[0]?.finish_reason;
+      content = parsed.choices?.[0]?.message?.content;
+      if (Array.isArray(content)) {
+        content = content
+          .map((p) => (p && typeof p === "object" && "text" in p ? String((p as { text: unknown }).text) : ""))
+          .join("");
+      }
+    } catch {
+      content = null;
+    }
+
+    return { obj: extractJsonObject(content), content, finishReason };
+  };
+
+  const first = await attemptOnce();
+  if (first.obj) return first.obj;
+
+  console.warn("Primary Gemini reply was not valid JSON; retrying once with fallback model", {
+    finishReason: first.finishReason,
+    chars: typeof first.content === "string" ? first.content.length : 0,
+  });
+
+  const fallbackModel = GEMINI_FALLBACK_MODELS[1];
+  const second = await attemptOnce(fallbackModel, 0.1);
+  if (second.obj) return second.obj;
+
+  console.error("Gemini reply was not valid JSON after retry", {
+    finishReason: second.finishReason,
+    chars: typeof second.content === "string" ? second.content.length : 0,
+  });
+  throw new AiError("AI returned an unreadable answer, please retry", 502);
 }

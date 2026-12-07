@@ -55,4 +55,52 @@ class MealMathAndCatalogTest {
         // (Spinach ~23 + Pastry 300 + Coffee ~2 + Butter 100) * 0.5 ≈ 212.5 kcal
         assertEquals(212.5, totals[Nutrient.KCAL], 5.0)
     }
+
+    @Test
+    fun chipGramScalingAndConversionToIngredient_handles25gTo20gScoop() {
+        val scoopOpt = ChipOption(
+            label = "Yes, 1 scoop whey protein (25g)",
+            kcalDelta = 100.0,
+            proteinDelta = 20.0,
+            carbsDelta = 2.0,
+            fatDelta = 1.5,
+            default = false,
+        )
+        val parsed = scoopOpt.parsedBaseAmount()
+        assertNotNull(parsed)
+        assertEquals(25.0, parsed!!.first, 0.01)
+        assertEquals("g", parsed.second)
+
+        val draft = MealDraft(
+            title = "Overnight Oats",
+            mealType = "breakfast",
+            items = listOf(
+                MealItem(name = "Rolled oats", catalogKey = null, grams = 60.0, kcal = 228.0, proteinG = 8.0, carbsG = 40.0, fatG = 4.0, fiberG = 6.0),
+            ),
+            chips = listOf(
+                MealChip(
+                    id = "protein_scoop",
+                    question = "Protein scoop mixed in?",
+                    options = listOf(
+                        ChipOption(label = "No protein powder", default = true),
+                        scoopOpt,
+                    ),
+                )
+            ),
+            selections = mapOf("protein_scoop" to 1),
+            // User adjusts 25g -> 20g (scale = 0.8)
+            chipScales = mapOf("protein_scoop" to (20.0 / 25.0)),
+        )
+
+        val scaledTotals = MealMath.totals(draft, catalog)
+        // Base 228 kcal + 100 * 0.8 = 308 kcal; Base 8g P + 20 * 0.8 = 24g P
+        assertEquals(308.0, scaledTotals[Nutrient.KCAL], 0.5)
+        assertEquals(24.0, scaledTotals[Nutrient.PROTEIN], 0.5)
+
+        // Converting the chip materializes a 20g ingredient row and removes the chip
+        val converted = MealMath.convertChipToIngredient(draft, "protein_scoop", catalog)
+        assertTrue(converted.chips.isEmpty())
+        assertEquals(2, converted.items.size)
+        assertEquals(20.0, converted.items.last().grams, 0.01)
+    }
 }

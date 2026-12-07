@@ -41,7 +41,7 @@ Deno.serve(async (req) => {
       userText: prompt.user,
       imageBase64: request.image_base64,
       temperature: 0.4,
-      maxTokens: 1536,
+      maxTokens: 8192,
     });
     const result = normalizeCoachAdvice(raw);
     console.log(`coach-advise ok mode=${request.mode} options=${result.options.length} ms=${Date.now() - started}`);

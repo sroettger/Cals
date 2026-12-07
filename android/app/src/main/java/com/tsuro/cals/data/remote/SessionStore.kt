@@ -136,6 +136,18 @@ class SessionStore private constructor(
     }
 
     @Synchronized
+    fun savePendingDraftJson(rawJson: String?) {
+        backing.edit {
+            if (rawJson.isNullOrBlank()) remove("pending_meal_draft_json")
+            else putString("pending_meal_draft_json", rawJson)
+        }
+    }
+
+    @Synchronized
+    fun getPendingDraftJson(): String? =
+        backing.getString("pending_meal_draft_json", null)
+
+    @Synchronized
     fun clear() {
         val prevUid = _session.value?.userId
         backing.edit {
@@ -145,6 +157,7 @@ class SessionStore private constructor(
             remove("refresh_token")
             remove("expires_at")
             remove("pkce_code_verifier")
+            remove("pending_meal_draft_json")
             if (prevUid != null) remove("sync_cursor_$prevUid")
         }
         _session.value = null

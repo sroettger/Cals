@@ -100,6 +100,7 @@ fun DeckScreen(
 ) {
     val syncing by viewModel.syncing.collectAsState()
     val snackMsg by viewModel.snackbarMessage.collectAsState()
+    val logState by viewModel.logSheet.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
 
     var activeSheet by remember { mutableStateOf(ActiveSheet.NONE) }
@@ -111,136 +112,189 @@ fun DeckScreen(
         viewModel.consumeSnackbar()
     }
 
-    Scaffold(
-        containerColor = CalsBackground,
-        snackbarHost = { SnackbarHost(snackbarHostState) },
-        floatingActionButton = {
-            ExtendedFloatingActionButton(
-                onClick = {
-                    viewModel.resetLogSheet()
-                    activeSheet = ActiveSheet.LOG_MEAL
-                },
-                containerColor = CalsMint,
-                contentColor = Color(0xFF062317),
-                icon = { Icon(Icons.Outlined.AddAPhoto, contentDescription = null) },
-                text = { Text("Log Meal", fontWeight = FontWeight.Bold) },
-            )
-        },
-    ) { innerPadding ->
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 96.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            item {
-                DeckTopBar(
-                    deckState = deckState,
-                    syncing = syncing,
-                    hcConnected = hcConnected,
-                    onPrevDay = { viewModel.stepDate(-1) },
-                    onNextDay = { viewModel.stepDate(1) },
-                    onTodayTap = { viewModel.jumpToToday() },
-                    onToggleTrainingDay = { viewModel.cycleTrainingDayOverride() },
-                    onRefresh = { viewModel.refreshAll() },
-                    onOpenSettings = { activeSheet = ActiveSheet.SETTINGS },
-                )
-            }
+    val hasUnsavedDraft = logState.draft != null && logState.editingMealId == null
 
-            item {
-                MacroBudgetCard(deckState = deckState)
-            }
-
-            if (deckState.showHydrationPrompt) {
-                item {
-                    HydrationCheckinCard(
-                        onSelect = { status -> viewModel.setHydrationStatus(status) }
-                    )
-                }
-            }
-
-            item {
-                CoachAndRadarRow(
-                    deckState = deckState,
-                    onOpenCoach = { mode ->
-                        coachInitialMode = mode
-                        activeSheet = ActiveSheet.COACH
+    Box(modifier = Modifier.fillMaxSize()) {
+        Scaffold(
+            containerColor = CalsBackground,
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            floatingActionButton = {
+                ExtendedFloatingActionButton(
+                    onClick = {
+                        viewModel.prepareNewMealEntry()
+                        activeSheet = ActiveSheet.LOG_MEAL
                     },
-                    onOpenRadar = { activeSheet = ActiveSheet.RADAR },
+                    containerColor = CalsMint,
+                    contentColor = Color(0xFF062317),
+                    icon = { Icon(Icons.Outlined.AddAPhoto, contentDescription = null) },
+                    text = {
+                        Text(
+                            if (hasUnsavedDraft) "Resume Meal" else "Log Meal",
+                            fontWeight = FontWeight.Bold,
+                        )
+                    },
                 )
-            }
-
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("Meals", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        text = "${deckState.meals.size} logged",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = CalsMuted,
+            },
+        ) { innerPadding ->
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 96.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                item {
+                    DeckTopBar(
+                        deckState = deckState,
+                        syncing = syncing,
+                        hcConnected = hcConnected,
+                        onPrevDay = { viewModel.stepDate(-1) },
+                        onNextDay = { viewModel.stepDate(1) },
+                        onTodayTap = { viewModel.jumpToToday() },
+                        onToggleTrainingDay = { viewModel.cycleTrainingDayOverride() },
+                        onRefresh = { viewModel.refreshAll() },
+                        onOpenSettings = { activeSheet = ActiveSheet.SETTINGS },
                     )
                 }
-            }
 
-            if (deckState.meals.isEmpty()) {
+                if (hasUnsavedDraft) {
+                    item {
+                        val draft = logState.draft!!
+                        val kcal = logState.liveTotals[com.tsuro.cals.domain.Nutrient.KCAL].toInt()
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    viewModel.prepareNewMealEntry()
+                                    activeSheet = ActiveSheet.LOG_MEAL
+                                },
+                            shape = RoundedCornerShape(18.dp),
+                            colors = CardDefaults.cardColors(containerColor = CalsSurface),
+                            border = BorderStroke(1.dp, CalsMint.copy(alpha = 0.6f)),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Unsaved draft: ${draft.title}",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = CalsMint,
+                                    )
+                                    Text(
+                                        text = "$kcal kcal · Tap to finish reviewing & save",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = CalsMuted,
+                                    )
+                                }
+                                androidx.compose.material3.TextButton(
+                                    onClick = { viewModel.discardDraft() }
+                                ) {
+                                    Text("Discard", color = CalsDanger)
+                                }
+                            }
+                        }
+                    }
+                }
+
                 item {
-                    EmptyMealsCard(
-                        onLogTap = {
-                            viewModel.resetLogSheet()
-                            activeSheet = ActiveSheet.LOG_MEAL
-                        },
-                        onCoachFridgeTap = {
-                            coachInitialMode = "fridge"
+                    MacroBudgetCard(deckState = deckState)
+                }
+
+                if (deckState.showHydrationPrompt) {
+                    item {
+                        HydrationCheckinCard(
+                            onSelect = { status -> viewModel.setHydrationStatus(status) }
+                        )
+                    }
+                }
+
+                item {
+                    CoachAndRadarRow(
+                        deckState = deckState,
+                        onOpenCoach = { mode ->
+                            coachInitialMode = mode
                             activeSheet = ActiveSheet.COACH
                         },
+                        onOpenRadar = { activeSheet = ActiveSheet.RADAR },
                     )
                 }
-            } else {
-                items(deckState.meals, key = { it.entity.id }) { card ->
-                    MealTimelineCard(
-                        card = card,
-                        onClick = {
-                            viewModel.openMealForEdit(card)
-                            activeSheet = ActiveSheet.LOG_MEAL
-                        },
-                    )
+
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Meals", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            text = "${deckState.meals.size} logged",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = CalsMuted,
+                        )
+                    }
+                }
+
+                if (deckState.meals.isEmpty()) {
+                    item {
+                        EmptyMealsCard(
+                            onLogTap = {
+                                viewModel.prepareNewMealEntry()
+                                activeSheet = ActiveSheet.LOG_MEAL
+                            },
+                            onCoachFridgeTap = {
+                                coachInitialMode = "fridge"
+                                activeSheet = ActiveSheet.COACH
+                            },
+                        )
+                    }
+                } else {
+                    items(deckState.meals, key = { it.entity.id }) { card ->
+                        MealTimelineCard(
+                            card = card,
+                            onClick = {
+                                viewModel.openMealForEdit(card)
+                                activeSheet = ActiveSheet.LOG_MEAL
+                            },
+                        )
+                    }
                 }
             }
         }
-    }
 
-    when (activeSheet) {
-        ActiveSheet.LOG_MEAL -> LogMealSheet(
-            viewModel = viewModel,
-            favorites = deckState.favorites,
-            onDismiss = { activeSheet = ActiveSheet.NONE },
-        )
-        ActiveSheet.COACH -> CoachAdvisorSheet(
-            viewModel = viewModel,
-            deckState = deckState,
-            initialMode = coachInitialMode,
-            onDismiss = { activeSheet = ActiveSheet.NONE },
-        )
-        ActiveSheet.RADAR -> MicronutrientRadarSheet(
-            radar = deckState.radar,
-            selectedSupplements = deckState.supplementStack,
-            onToggleSupplement = { viewModel.toggleSupplement(it) },
-            onDismiss = { activeSheet = ActiveSheet.NONE },
-        )
-        ActiveSheet.SETTINGS -> PlanAndSettingsSheet(
-            viewModel = viewModel,
-            deckState = deckState,
-            userEmail = userEmail,
-            hcConnected = hcConnected,
-            hcAvailability = hcAvailability,
-            onRequestHealthConnect = onRequestHealthConnect,
-            onDismiss = { activeSheet = ActiveSheet.NONE },
-        )
-        ActiveSheet.NONE -> Unit
+        when (activeSheet) {
+            ActiveSheet.LOG_MEAL -> LogMealSheet(
+                viewModel = viewModel,
+                favorites = deckState.favorites,
+                onDismiss = { activeSheet = ActiveSheet.NONE },
+            )
+            ActiveSheet.COACH -> CoachAdvisorSheet(
+                viewModel = viewModel,
+                deckState = deckState,
+                initialMode = coachInitialMode,
+                onDismiss = { activeSheet = ActiveSheet.NONE },
+            )
+            ActiveSheet.RADAR -> MicronutrientRadarSheet(
+                radar = deckState.radar,
+                selectedSupplements = deckState.supplementStack,
+                onToggleSupplement = { viewModel.toggleSupplement(it) },
+                onDismiss = { activeSheet = ActiveSheet.NONE },
+            )
+            ActiveSheet.SETTINGS -> PlanAndSettingsSheet(
+                viewModel = viewModel,
+                deckState = deckState,
+                userEmail = userEmail,
+                hcConnected = hcConnected,
+                hcAvailability = hcAvailability,
+                onRequestHealthConnect = onRequestHealthConnect,
+                onDismiss = { activeSheet = ActiveSheet.NONE },
+            )
+            ActiveSheet.NONE -> Unit
+        }
     }
 }
 

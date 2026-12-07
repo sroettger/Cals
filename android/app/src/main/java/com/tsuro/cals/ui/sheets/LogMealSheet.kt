@@ -1,45 +1,57 @@
 package com.tsuro.cals.ui.sheets
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Verified
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,72 +59,181 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.tsuro.cals.data.local.FavoriteMealEntity
+import com.tsuro.cals.domain.ChipOption
+import com.tsuro.cals.domain.MealChip
 import com.tsuro.cals.domain.MealDraft
+import com.tsuro.cals.domain.MealItem
 import com.tsuro.cals.domain.Nutrient
 import com.tsuro.cals.domain.NutrientAmounts
 import com.tsuro.cals.ui.CalsViewModel
 import com.tsuro.cals.ui.components.InAppCameraCapture
+import com.tsuro.cals.ui.theme.CalsBackground
 import com.tsuro.cals.ui.theme.CalsBorder
 import com.tsuro.cals.ui.theme.CalsCarbs
+import com.tsuro.cals.ui.theme.CalsDanger
 import com.tsuro.cals.ui.theme.CalsElevated
 import com.tsuro.cals.ui.theme.CalsFat
+import com.tsuro.cals.ui.theme.CalsForeground
 import com.tsuro.cals.ui.theme.CalsMint
 import com.tsuro.cals.ui.theme.CalsMuted
 import com.tsuro.cals.ui.theme.CalsProtein
 import com.tsuro.cals.ui.theme.CalsSurface
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private val MEAL_TYPE_OPTIONS = listOf("breakfast", "lunch", "dinner", "snack")
 
-@OptIn(ExperimentalMaterial3Api::class)
+/**
+ * Full-screen scroll-safe meal capture & interactive review editor.
+ *
+ * Uses a full-screen Surface instead of a swipe-dismissable ModalBottomSheet so scrolling back up
+ * to the top of a meal review card can NEVER drag-dismiss the card or lose analyzed meal data.
+ */
 @Composable
 fun LogMealSheet(
     viewModel: CalsViewModel,
     favorites: List<FavoriteMealEntity>,
     onDismiss: () -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val state by viewModel.logSheet.collectAsState()
+    var showClosePrompt by remember { mutableStateOf(false) }
 
-    ModalBottomSheet(
-        onDismissRequest = {
-            viewModel.resetLogSheet()
-            onDismiss()
-        },
-        sheetState = sheetState,
-        containerColor = CalsSurface,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .imePadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            if (state.draft == null) {
-                CaptureInputStep(
-                    viewModel = viewModel,
-                    analyzing = state.analyzing,
-                    error = state.error,
-                    favorites = favorites,
-                )
-            } else {
-                InteractiveReviewCard(
-                    viewModel = viewModel,
-                    draft = state.draft!!,
-                    totals = state.liveTotals,
-                    isEditing = state.editingMealId != null,
-                    onSaved = onDismiss,
-                )
+    val handleRequestClose = {
+        when {
+            state.analyzing -> Unit // Prevent accidental back gesture mid-analysis
+            state.draft != null && state.editingMealId == null -> showClosePrompt = true
+            else -> {
+                viewModel.onLogMealModalClosed()
+                onDismiss()
             }
-            Spacer(Modifier.height(12.dp))
         }
     }
+
+    BackHandler(onBack = handleRequestClose)
+
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = CalsBackground,
+    ) {
+        if (state.draft == null) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .imePadding(),
+            ) {
+                TopHeaderBar(
+                    title = "Log Meal",
+                    onBack = handleRequestClose,
+                    trailing = {
+                        TextButton(
+                            onClick = { viewModel.startBlankManualDraft() },
+                            enabled = !state.analyzing,
+                        ) {
+                            Text("+ Manual USDA")
+                        }
+                    },
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 20.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    CaptureInputStep(
+                        viewModel = viewModel,
+                        analyzing = state.analyzing,
+                        error = state.error,
+                        favorites = favorites,
+                        onForceCancel = {
+                            viewModel.discardDraft()
+                            onDismiss()
+                        },
+                    )
+                    Spacer(Modifier.height(16.dp))
+                }
+            }
+        } else {
+            InteractiveReviewScreen(
+                viewModel = viewModel,
+                draft = state.draft!!,
+                totals = state.liveTotals,
+                isEditing = state.editingMealId != null,
+                onRequestClose = handleRequestClose,
+                onSaved = onDismiss,
+            )
+        }
+    }
+
+    if (showClosePrompt) {
+        AlertDialog(
+            onDismissRequest = { showClosePrompt = false },
+            title = { Text("Unsaved meal review") },
+            text = {
+                Text("Keep this analyzed meal as a draft on your home deck so you can come back to it, or discard it?")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showClosePrompt = false
+                        onDismiss()
+                    }
+                ) {
+                    Text("Keep Draft")
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(
+                        onClick = {
+                            showClosePrompt = false
+                            viewModel.discardDraft()
+                            onDismiss()
+                        }
+                    ) {
+                        Text("Discard", color = CalsDanger)
+                    }
+                    TextButton(onClick = { showClosePrompt = false }) {
+                        Text("Continue Editing")
+                    }
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun TopHeaderBar(
+    title: String,
+    onBack: () -> Unit,
+    trailing: @Composable () -> Unit = {},
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
+            }
+            Text(title, style = MaterialTheme.typography.headlineSmall)
+        }
+        trailing()
+    }
+    HorizontalDivider(color = CalsBorder)
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -122,21 +243,11 @@ private fun CaptureInputStep(
     analyzing: Boolean,
     error: String?,
     favorites: List<FavoriteMealEntity>,
+    onForceCancel: () -> Unit,
 ) {
     var inputTab by remember { mutableStateOf("photo") }
     var extraNote by remember { mutableStateOf("") }
     var textDescription by remember { mutableStateOf("") }
-
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text("Log Meal", style = MaterialTheme.typography.headlineSmall)
-        TextButton(onClick = { viewModel.startBlankManualDraft() }) {
-            Text("+ Manual USDA")
-        }
-    }
 
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         listOf(
@@ -155,11 +266,19 @@ private fun CaptureInputStep(
     }
 
     if (!error.isNullOrBlank()) {
-        Text(
-            text = error,
-            color = MaterialTheme.colorScheme.error,
-            style = MaterialTheme.typography.bodySmall,
-        )
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            colors = CardDefaults.cardColors(containerColor = CalsDanger.copy(alpha = 0.14f)),
+            border = BorderStroke(1.dp, CalsDanger.copy(alpha = 0.6f)),
+        ) {
+            Text(
+                text = error,
+                color = CalsDanger,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(12.dp),
+            )
+        }
     }
 
     if (analyzing) {
@@ -168,19 +287,26 @@ private fun CaptureInputStep(
             shape = RoundedCornerShape(16.dp),
             colors = CardDefaults.cardColors(containerColor = CalsElevated),
         ) {
-            Row(
+            Column(
                 modifier = Modifier.padding(20.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                CircularProgressIndicator(modifier = Modifier.size(26.dp), strokeWidth = 2.5.dp)
-                Column {
-                    Text("Analyzing ingredients & portions…", fontWeight = FontWeight.SemiBold)
-                    Text(
-                        "Mapping foods to USDA micronutrient catalog",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = CalsMuted,
-                    )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(26.dp), strokeWidth = 2.5.dp)
+                    Column {
+                        Text("Analyzing ingredients & portions…", fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "Mapping foods to USDA micronutrient catalog",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = CalsMuted,
+                        )
+                    }
+                }
+                TextButton(onClick = onForceCancel, modifier = Modifier.align(Alignment.End)) {
+                    Text("Cancel", color = CalsMuted)
                 }
             }
         }
@@ -205,7 +331,7 @@ private fun CaptureInputStep(
             OutlinedTextField(
                 value = extraNote,
                 onValueChange = { extraNote = it.take(250) },
-                label = { Text("Optional context (e.g. cooked in butter, 2 servings)") },
+                label = { Text("Optional context (e.g. 20g protein powder, cooked in butter)") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -215,7 +341,7 @@ private fun CaptureInputStep(
                 value = textDescription,
                 onValueChange = { textDescription = it.take(600) },
                 label = { Text("What did you eat & drink?") },
-                placeholder = { Text("e.g. 180g grilled salmon, 200g jasmine rice, steamed broccoli, espresso") },
+                placeholder = { Text("e.g. overnight oats with 60g oats, 20g whey protein, 150ml milk, blueberries") },
                 minLines = 3,
                 maxLines = 5,
                 modifier = Modifier.fillMaxWidth(),
@@ -278,316 +404,579 @@ private fun CaptureInputStep(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun InteractiveReviewCard(
+private fun InteractiveReviewScreen(
     viewModel: CalsViewModel,
     draft: MealDraft,
     totals: NutrientAmounts,
     isEditing: Boolean,
+    onRequestClose: () -> Unit,
     onSaved: () -> Unit,
 ) {
     var saveFavorite by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
+    var confirmRetake by remember { mutableStateOf(false) }
+
     val searchHits = remember(searchQuery) {
         if (searchQuery.length >= 2) viewModel.catalog.search(searchQuery, limit = 5) else emptyList()
     }
 
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding(),
     ) {
-        Text(
-            text = if (isEditing) "Edit Meal" else "Review Meal",
-            style = MaterialTheme.typography.headlineSmall,
+        TopHeaderBar(
+            title = if (isEditing) "Edit Meal" else "Review Meal",
+            onBack = onRequestClose,
+            trailing = {
+                if (!isEditing) {
+                    TextButton(onClick = { confirmRetake = true }) {
+                        Text("Retake", color = CalsMuted)
+                    }
+                }
+            },
         )
-        if (!isEditing) {
-            TextButton(onClick = { viewModel.resetLogSheet() }) {
-                Text("Retake")
+
+        // Sticky live macro summary bar — always visible even while scrolling long ingredient lists
+        Surface(
+            color = CalsSurface,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    Text(
+                        text = "${totals[Nutrient.KCAL].roundToInt()} kcal",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = CalsMint,
+                    )
+                    Text(
+                        text = "Fiber ${totals[Nutrient.FIBER].roundToInt()}g" +
+                            (if (totals[Nutrient.WATER] > 0) " · ${totals[Nutrient.WATER].roundToInt()}ml" else "") +
+                            (if (totals[Nutrient.CAFFEINE] > 0) " · ${totals[Nutrient.CAFFEINE].roundToInt()}mg caf" else ""),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = CalsMuted,
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Text("P ${totals[Nutrient.PROTEIN].roundToInt()}g", color = CalsProtein, fontWeight = FontWeight.SemiBold)
+                    Text("C ${totals[Nutrient.CARBS].roundToInt()}g", color = CalsCarbs, fontWeight = FontWeight.SemiBold)
+                    Text("F ${totals[Nutrient.FAT].roundToInt()}g", color = CalsFat, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+        HorizontalDivider(color = CalsBorder)
+
+        // Scrollable body — pure verticalScroll with zero sheet swipe-dismiss interference
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            if (!draft.coachNote.isNullOrBlank()) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = CalsElevated),
+                    border = BorderStroke(1.dp, CalsMint.copy(alpha = 0.3f)),
+                ) {
+                    Text(
+                        text = draft.coachNote,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = CalsForeground,
+                        modifier = Modifier.padding(12.dp),
+                    )
+                }
+            }
+
+            OutlinedTextField(
+                value = draft.title,
+                onValueChange = { next -> viewModel.updateDraft { it.copy(title = next.take(70)) } },
+                label = { Text("Meal name") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                MEAL_TYPE_OPTIONS.forEach { mt ->
+                    FilterChip(
+                        selected = draft.mealType.equals(mt, ignoreCase = true),
+                        onClick = { viewModel.updateDraft { it.copy(mealType = mt) } },
+                        label = { Text(mt.replaceFirstChar(Char::uppercase)) },
+                    )
+                }
+            }
+
+            // Disambiguation chips with direct custom gram / portion editing + "Edit as Ingredient"
+            draft.chips.forEach { chip ->
+                DisambiguationChipCard(
+                    chip = chip,
+                    selectedIdx = draft.selections[chip.id] ?: chip.defaultIndex,
+                    currentScale = draft.chipScales[chip.id] ?: 1.0,
+                    onSelectOption = { idx ->
+                        viewModel.updateDraft { cur ->
+                            cur.copy(
+                                selections = cur.selections + (chip.id to idx),
+                                chipScales = cur.chipScales - chip.id,
+                            )
+                        }
+                    },
+                    onChangeScale = { nextScale ->
+                        viewModel.updateDraft { cur ->
+                            cur.copy(chipScales = cur.chipScales + (chip.id to nextScale.coerceIn(0.05, 5.0)))
+                        }
+                    },
+                    onConvertToIngredient = {
+                        viewModel.convertChipToIngredient(chip.id)
+                    },
+                )
+            }
+
+            // Editable ingredients with direct exact-gram typing + -25 / -5 / +5 / +25 steppers
+            Text("Ingredients", style = MaterialTheme.typography.titleMedium)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                draft.items.forEachIndexed { index, item ->
+                    IngredientRowCard(
+                        item = item,
+                        itemKey = "$index:${item.name}:${item.catalogKey}",
+                        matchedFoodName = viewModel.catalog[item.catalogKey]?.name,
+                        onGramsChanged = { newGrams ->
+                            viewModel.updateDraft { cur ->
+                                val updated = cur.items.toMutableList()
+                                if (index in updated.indices) {
+                                    updated[index] = item.withGrams(newGrams)
+                                }
+                                cur.copy(items = updated)
+                            }
+                        },
+                        onRemove = {
+                            viewModel.updateDraft { cur ->
+                                cur.copy(items = cur.items.filterIndexed { i, _ -> i != index })
+                            }
+                        },
+                    )
+                }
+            }
+
+            // Add USDA food search
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it.take(50) },
+                label = { Text("Add USDA ingredient (e.g. whey protein, olive oil, oats)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (searchHits.isNotEmpty()) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    searchHits.forEach { food ->
+                        val defaultG = when (food.category) {
+                            "fat_oil" -> 14.0
+                            "nut_seed" -> 28.0
+                            else -> if (food.key.contains("protein") || food.key.contains("whey")) 25.0 else 100.0
+                        }
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                viewModel.addCatalogFoodToDraft(food, grams = defaultG)
+                                searchQuery = ""
+                            },
+                            label = { Text("+ ${food.name}") },
+                        )
+                    }
+                }
+            }
+
+            // Ate X% Portion Slider
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("Total portion eaten", style = MaterialTheme.typography.titleSmall)
+                    Text("${draft.portionPct}%", color = CalsMint, fontWeight = FontWeight.SemiBold)
+                }
+                Slider(
+                    value = draft.portionPct.toFloat(),
+                    onValueChange = { pct ->
+                        val snapped = ((pct / 5f).roundToInt() * 5).coerceIn(25, 150)
+                        viewModel.updateDraft { it.copy(portionPct = snapped) }
+                    },
+                    valueRange = 25f..150f,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(50, 75, 100, 125).forEach { pct ->
+                        FilterChip(
+                            selected = draft.portionPct == pct,
+                            onClick = { viewModel.updateDraft { it.copy(portionPct = pct) } },
+                            label = { Text("$pct%") },
+                        )
+                    }
+                }
+            }
+
+            if (!isEditing) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.clickable { saveFavorite = !saveFavorite },
+                ) {
+                    Checkbox(checked = saveFavorite, onCheckedChange = { saveFavorite = it })
+                    Text("Save to Favorites for 1-tap repeat logging", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+        }
+
+        // Sticky bottom Save bar
+        HorizontalDivider(color = CalsBorder)
+        Surface(color = CalsSurface, modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (isEditing) {
+                    OutlinedButton(
+                        onClick = {
+                            val id = viewModel.logSheet.value.editingMealId
+                            if (id != null) viewModel.deleteMeal(id)
+                            viewModel.onLogMealModalClosed()
+                            onSaved()
+                        },
+                        border = BorderStroke(1.dp, CalsDanger.copy(alpha = 0.5f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = CalsDanger),
+                        modifier = Modifier.height(50.dp),
+                    ) {
+                        Text("Delete")
+                    }
+                }
+                Button(
+                    onClick = { viewModel.commitDraftMeal(saveToFavorites = saveFavorite, onDone = onSaved) },
+                    enabled = draft.items.isNotEmpty() || totals[Nutrient.KCAL] > 0 || totals[Nutrient.WATER] > 0,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(50.dp),
+                ) {
+                    Text(if (isEditing) "Update Meal" else "Save Meal", fontWeight = FontWeight.SemiBold)
+                }
             }
         }
     }
 
-    OutlinedTextField(
-        value = draft.title,
-        onValueChange = { next -> viewModel.updateDraft { it.copy(title = next.take(70)) } },
-        label = { Text("Meal name") },
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth(),
-    )
-
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        MEAL_TYPE_OPTIONS.forEach { mt ->
-            FilterChip(
-                selected = draft.mealType.equals(mt, ignoreCase = true),
-                onClick = { viewModel.updateDraft { it.copy(mealType = mt) } },
-                label = { Text(mt.replaceFirstChar(Char::uppercase)) },
-            )
-        }
+    if (confirmRetake) {
+        AlertDialog(
+            onDismissRequest = { confirmRetake = false },
+            title = { Text("Discard current review & retake?") },
+            text = { Text("This will clear the current ingredients so you can snap or describe a new meal.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmRetake = false
+                        viewModel.discardDraft()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = CalsDanger),
+                ) {
+                    Text("Retake")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmRetake = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
     }
+}
 
-    // Live totals banner
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DisambiguationChipCard(
+    chip: MealChip,
+    selectedIdx: Int,
+    currentScale: Double,
+    onSelectOption: (Int) -> Unit,
+    onChangeScale: (Double) -> Unit,
+    onConvertToIngredient: () -> Unit,
+) {
+    val activeOpt: ChipOption? = chip.options.getOrNull(selectedIdx)
+
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = CalsElevated),
-        border = BorderStroke(1.dp, CalsMint.copy(alpha = 0.35f)),
+        border = BorderStroke(1.dp, CalsBorder),
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(chip.question, style = MaterialTheme.typography.titleSmall)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                chip.options.forEachIndexed { idx, opt ->
+                    val effectiveScale = if (selectedIdx == idx) currentScale else 1.0
+                    val scaledKcal = (opt.kcalDelta * effectiveScale).roundToInt()
+                    val deltaTag = when {
+                        scaledKcal > 0 -> " (+$scaledKcal)"
+                        scaledKcal < 0 -> " ($scaledKcal)"
+                        else -> ""
+                    }
+                    FilterChip(
+                        selected = selectedIdx == idx,
+                        onClick = { onSelectOption(idx) },
+                        label = { Text("${opt.label}$deltaTag") },
+                    )
+                }
+            }
+
+            if (activeOpt != null && activeOpt.hasNonZeroDelta) {
+                val baseParsed = activeOpt.parsedBaseAmount()
+                HorizontalDivider(color = CalsBorder.copy(alpha = 0.6f))
+                if (baseParsed != null) {
+                    val (baseVal, unit) = baseParsed
+                    val currentAmount = baseVal * currentScale
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text("Amount:", style = MaterialTheme.typography.bodySmall, color = CalsMuted)
+                            StepperPill("-5") {
+                                val nextAmt = (currentAmount - 5.0).coerceAtLeast(1.0)
+                                onChangeScale(nextAmt / baseVal)
+                            }
+                            InlineGramInput(
+                                grams = currentAmount,
+                                resetKey = "${chip.id}:$selectedIdx",
+                                unit = unit,
+                                onGramsChanged = { typed ->
+                                    onChangeScale(typed.coerceAtLeast(0.5) / baseVal)
+                                },
+                            )
+                            StepperPill("+5") {
+                                val nextAmt = (currentAmount + 5.0).coerceAtMost(1000.0)
+                                onChangeScale(nextAmt / baseVal)
+                            }
+                        }
+
+                        if (activeOpt.hasPositiveAddOnDelta) {
+                            TextButton(
+                                onClick = onConvertToIngredient,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            ) {
+                                Text("As ingredient", style = MaterialTheme.typography.labelMedium, color = CalsMint)
+                            }
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Amount:", style = MaterialTheme.typography.bodySmall, color = CalsMuted)
+                            listOf(0.5 to "50%", 0.8 to "80%", 1.0 to "100%", 1.5 to "150%").forEach { (mult, lbl) ->
+                                StepperPill(
+                                    label = lbl,
+                                    highlighted = abs(currentScale - mult) < 0.04,
+                                    onClick = { onChangeScale(mult) },
+                                )
+                            }
+                        }
+                        if (activeOpt.hasPositiveAddOnDelta) {
+                            TextButton(
+                                onClick = onConvertToIngredient,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            ) {
+                                Text("Edit in grams", style = MaterialTheme.typography.labelMedium, color = CalsMint)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun IngredientRowCard(
+    item: MealItem,
+    itemKey: String,
+    matchedFoodName: String?,
+    onGramsChanged: (Double) -> Unit,
+    onRemove: () -> Unit,
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = CalsElevated),
+        border = BorderStroke(1.dp, CalsBorder),
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Bottom,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = "${totals[Nutrient.KCAL].roundToInt()} kcal",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = CalsMint,
-                )
-                Text(
-                    text = "Fiber ${totals[Nutrient.FIBER].roundToInt()}g" +
-                        (if (totals[Nutrient.WATER] > 0) " · ${totals[Nutrient.WATER].roundToInt()}ml" else "") +
-                        (if (totals[Nutrient.CAFFEINE] > 0) " · ${totals[Nutrient.CAFFEINE].roundToInt()}mg caf" else ""),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = CalsMuted,
-                )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                Text("P ${totals[Nutrient.PROTEIN].roundToInt()}g", color = CalsProtein, fontWeight = FontWeight.SemiBold)
-                Text("C ${totals[Nutrient.CARBS].roundToInt()}g", color = CalsCarbs, fontWeight = FontWeight.SemiBold)
-                Text("F ${totals[Nutrient.FAT].roundToInt()}g", color = CalsFat, fontWeight = FontWeight.SemiBold)
-            }
-            if (!draft.coachNote.isNullOrBlank()) {
-                Text(
-                    text = draft.coachNote,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = CalsMuted,
-                )
-            }
-        }
-    }
-
-    // Disambiguation chips (1-2 hidden calorie questions)
-    draft.chips.forEach { chip ->
-        val selectedIdx = draft.selections[chip.id] ?: chip.defaultIndex
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
-            colors = CardDefaults.cardColors(containerColor = CalsElevated),
-            border = BorderStroke(1.dp, CalsBorder),
-        ) {
-            Column(
-                modifier = Modifier.padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Text(chip.question, style = MaterialTheme.typography.titleSmall)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    chip.options.forEachIndexed { idx, opt ->
-                        val deltaTag = when {
-                            opt.kcalDelta > 0 -> " (+${opt.kcalDelta.roundToInt()})"
-                            opt.kcalDelta < 0 -> " (${opt.kcalDelta.roundToInt()})"
-                            else -> ""
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(item.name, fontWeight = FontWeight.Medium)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (matchedFoodName != null) {
+                            Icon(
+                                Icons.Outlined.Verified,
+                                contentDescription = null,
+                                tint = CalsMint,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                "USDA micros ($matchedFoodName)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = CalsMint,
+                            )
+                        } else {
+                            Text(
+                                "AI macro estimate",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = CalsMuted,
+                            )
                         }
-                        FilterChip(
-                            selected = selectedIdx == idx,
-                            onClick = {
-                                viewModel.updateDraft { cur ->
-                                    cur.copy(selections = cur.selections + (chip.id to idx))
-                                }
-                            },
-                            label = { Text("${opt.label}$deltaTag") },
-                        )
                     }
                 }
+                IconButton(onClick = onRemove) {
+                    Icon(Icons.Outlined.Close, contentDescription = "Remove item", tint = CalsMuted)
+                }
             }
-        }
-    }
 
-    // Editable ingredients with gram steppers
-    Text("Ingredients", style = MaterialTheme.typography.titleMedium)
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        draft.items.forEachIndexed { index, item ->
-            val matchedFood = viewModel.catalog[item.catalogKey]
-            Card(
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = CalsElevated),
-                border = BorderStroke(1.dp, CalsBorder),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(
-                    modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(item.name, fontWeight = FontWeight.Medium)
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                if (matchedFood != null) {
-                                    Icon(
-                                        Icons.Outlined.Verified,
-                                        contentDescription = null,
-                                        tint = CalsMint,
-                                        modifier = Modifier.size(14.dp),
-                                    )
-                                    Text(
-                                        "USDA micros (${matchedFood.name})",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = CalsMint,
-                                    )
-                                } else {
-                                    Text(
-                                        "AI macro estimate",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = CalsMuted,
-                                    )
-                                }
-                            }
-                        }
-                        IconButton(
-                            onClick = {
-                                viewModel.updateDraft { cur ->
-                                    cur.copy(items = cur.items.filterIndexed { i, _ -> i != index })
-                                }
-                            }
-                        ) {
-                            Icon(Icons.Outlined.Close, contentDescription = "Remove item", tint = CalsMuted)
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "${item.grams.roundToInt()} g",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = CalsMint,
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf(-25, -10, 10, 25).forEach { step ->
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = CalsSurface,
-                                    border = BorderStroke(1.dp, CalsBorder),
-                                    modifier = Modifier.clickable {
-                                        viewModel.updateDraft { cur ->
-                                            val updated = cur.items.toMutableList()
-                                            updated[index] = item.withGrams((item.grams + step).coerceAtLeast(5.0))
-                                            cur.copy(items = updated)
-                                        }
-                                    },
-                                ) {
-                                    Text(
-                                        text = if (step > 0) "+$step" else "$step",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-                                    )
-                                }
-                            }
+                InlineGramInput(
+                    grams = item.grams,
+                    resetKey = itemKey,
+                    unit = "g",
+                    onGramsChanged = onGramsChanged,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    listOf(-25, -5, 5, 25).forEach { step ->
+                        StepperPill(label = if (step > 0) "+$step" else "$step") {
+                            onGramsChanged((item.grams + step).coerceAtLeast(1.0))
                         }
                     }
                 }
             }
         }
     }
+}
 
-    // Add USDA food search
-    OutlinedTextField(
-        value = searchQuery,
-        onValueChange = { searchQuery = it.take(50) },
-        label = { Text("Add USDA ingredient (e.g. olive oil, spinach, eggs)") },
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth(),
-    )
-    if (searchHits.isNotEmpty()) {
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            searchHits.forEach { food ->
-                FilterChip(
-                    selected = false,
-                    onClick = {
-                        viewModel.addCatalogFoodToDraft(food, grams = if (food.category == "fat_oil") 14.0 else 100.0)
-                        searchQuery = ""
-                    },
-                    label = { Text("+ ${food.name}") },
-                )
+@Composable
+private fun InlineGramInput(
+    grams: Double,
+    resetKey: String,
+    unit: String,
+    onGramsChanged: (Double) -> Unit,
+) {
+    var text by remember(resetKey) { mutableStateOf(formatAmount(grams)) }
+
+    LaunchedEffect(grams) {
+        val parsed = text.toDoubleOrNull()
+        if (parsed == null || abs(parsed - grams) > 0.09) {
+            if (text.isNotEmpty()) {
+                text = formatAmount(grams)
             }
-        }
-    }
-
-    // Ate X% Portion Slider
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text("Portion eaten", style = MaterialTheme.typography.titleSmall)
-            Text("${draft.portionPct}%", color = CalsMint, fontWeight = FontWeight.SemiBold)
-        }
-        Slider(
-            value = draft.portionPct.toFloat(),
-            onValueChange = { pct ->
-                val snapped = ((pct / 5f).roundToInt() * 5).coerceIn(25, 150)
-                viewModel.updateDraft { it.copy(portionPct = snapped) }
-            },
-            valueRange = 25f..150f,
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf(50, 75, 100, 125).forEach { pct ->
-                FilterChip(
-                    selected = draft.portionPct == pct,
-                    onClick = { viewModel.updateDraft { it.copy(portionPct = pct) } },
-                    label = { Text("$pct%") },
-                )
-            }
-        }
-    }
-
-    if (!isEditing) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.clickable { saveFavorite = !saveFavorite },
-        ) {
-            Checkbox(checked = saveFavorite, onCheckedChange = { saveFavorite = it })
-            Text("Save to Favorites for 1-tap repeat logging", style = MaterialTheme.typography.bodySmall)
         }
     }
 
     Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        if (isEditing) {
-            OutlinedButton(
-                onClick = {
-                    val id = viewModel.logSheet.value.editingMealId
-                    if (id != null) viewModel.deleteMeal(id)
-                    viewModel.resetLogSheet()
-                    onSaved()
-                },
-                modifier = Modifier.height(52.dp),
-            ) {
-                Text("Delete")
-            }
-        }
-        Button(
-            onClick = { viewModel.commitDraftMeal(saveToFavorites = saveFavorite, onDone = onSaved) },
-            enabled = draft.items.isNotEmpty() || totals[Nutrient.KCAL] > 0 || totals[Nutrient.WATER] > 0,
-            shape = RoundedCornerShape(14.dp),
+        Box(
             modifier = Modifier
-                .weight(1f)
-                .height(52.dp),
+                .width(70.dp)
+                .background(CalsSurface, RoundedCornerShape(8.dp))
+                .border(1.dp, CalsMint.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            contentAlignment = Alignment.Center,
         ) {
-            Text(if (isEditing) "Update Meal" else "Save Meal", fontWeight = FontWeight.SemiBold)
+            BasicTextField(
+                value = text,
+                onValueChange = { raw ->
+                    val cleaned = raw.filter { it.isDigit() || it == '.' }.take(6)
+                    if (cleaned.count { it == '.' } <= 1) {
+                        text = cleaned
+                        val v = cleaned.toDoubleOrNull()
+                        if (v != null && v > 0.0) {
+                            onGramsChanged(v.coerceAtMost(3000.0))
+                        }
+                    }
+                },
+                singleLine = true,
+                textStyle = TextStyle(
+                    color = CalsMint,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center,
+                ),
+                cursorBrush = SolidColor(CalsMint),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
+        Text(unit, style = MaterialTheme.typography.labelMedium, color = CalsMuted)
+    }
+}
+
+@Composable
+private fun StepperPill(
+    label: String,
+    highlighted: Boolean = false,
+    onClick: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = if (highlighted) CalsMint.copy(alpha = 0.2f) else CalsSurface,
+        border = BorderStroke(1.dp, if (highlighted) CalsMint else CalsBorder),
+        modifier = Modifier.clickable(onClick = onClick),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = if (highlighted) CalsMint else CalsForeground,
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+        )
+    }
+}
+
+private fun formatAmount(value: Double): String {
+    val roundedInt = value.roundToInt()
+    return if (abs(value - roundedInt) < 0.08) {
+        roundedInt.toString()
+    } else {
+        String.format("%.1f", value)
     }
 }

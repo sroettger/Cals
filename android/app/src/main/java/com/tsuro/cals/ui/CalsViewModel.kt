@@ -153,6 +153,7 @@ class CalsViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), DeckUiState())
 
     init {
+        restorePersistedDraft()
         viewModelScope.launch {
             session.collect { sess ->
                 if (sess != null) {
@@ -164,6 +165,21 @@ class CalsViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+    }
+
+    private fun restorePersistedDraft() {
+        val raw = container.sessionStore.getPendingDraftJson() ?: return
+        val draft = runCatching { repo.json.decodeFromString(MealDraft.serializer(), raw) }.getOrNull() ?: return
+        _logSheet.value = LogMealUiState(
+            draft = draft,
+            liveTotals = MealMath.totals(draft, catalog),
+        )
+    }
+
+    private fun persistPendingDraft(editingMealId: String?, draft: MealDraft?) {
+        if (editingMealId != null) return
+        val encoded = draft?.let { runCatching { repo.json.encodeToString(MealDraft.serializer(), it) }.getOrNull() }
+        container.sessionStore.savePendingDraftJson(encoded)
     }
 
     private fun buildDeckState(
@@ -491,7 +507,25 @@ class CalsViewModel(application: Application) : AndroidViewModel(application) {
 
     // ---- Log Meal Sheet State Machine ----------------------------------------------------------
 
-    fun resetLogSheet() {
+    /** Opens Log Meal while preserving any existing unsaved draft so work is never lost. */
+    fun prepareNewMealEntry() {
+        if (_logSheet.value.editingMealId != null) {
+            _logSheet.value = LogMealUiState()
+            restorePersistedDraft()
+        }
+    }
+
+    /** If closing an edit of an already-saved meal without saving, clear edit state; keep new unsaved drafts safe. */
+    fun onLogMealModalClosed() {
+        if (_logSheet.value.editingMealId != null) {
+            _logSheet.value = LogMealUiState()
+            restorePersistedDraft()
+        }
+    }
+
+    /** Explicit user action to discard an unsaved draft (or retake photo). */
+    fun discardDraft() {
+        container.sessionStore.savePendingDraftJson(null)
         _logSheet.value = LogMealUiState()
     }
 
@@ -512,12 +546,14 @@ class CalsViewModel(application: Application) : AndroidViewModel(application) {
             draft = draft,
             liveTotals = totals,
         )
+        persistPendingDraft(editingMealId = null, draft = draft)
         viewModelScope.launch { repo.markFavoriteUsed(fav.id) }
     }
 
     fun startBlankManualDraft() {
         val draft = MealDraft(title = "Custom meal", mealType = inferMealTypeNow(), source = "text")
         _logSheet.value = LogMealUiState(draft = draft, liveTotals = NutrientAmounts.ZERO)
+        persistPendingDraft(editingMealId = null, draft = draft)
     }
 
     fun analyzeCapturedFile(file: File, mode: String, extraNotes: String) {
@@ -589,6 +625,7 @@ class CalsViewModel(application: Application) : AndroidViewModel(application) {
                     pendingThumbBytes = thumbBytes,
                     liveTotals = MealMath.totals(draft, catalog),
                 )
+                persistPendingDraft(editingMealId = null, draft = draft)
             },
             onFailure = { err ->
                 _logSheet.update {
@@ -599,11 +636,17 @@ class CalsViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateDraft(transform: (MealDraft) -> MealDraft) {
-        val cur = _logSheet.value.draft ?: return
+        val st = _logSheet.value
+        val cur = st.draft ?: return
         val next = transform(cur)
         _logSheet.update {
             it.copy(draft = next, liveTotals = MealMath.totals(next, catalog))
         }
+        persistPendingDraft(editingMealId = st.editingMealId, draft = next)
+    }
+
+    fun convertChipToIngredient(chipId: String) {
+        updateDraft { cur -> MealMath.convertChipToIngredient(cur, chipId, catalog) }
     }
 
     fun addCatalogFoodToDraft(food: CatalogFood, grams: Double = 100.0) {
@@ -618,7 +661,8 @@ class CalsViewModel(application: Application) : AndroidViewModel(application) {
             fatG = n[Nutrient.FAT],
             fiberG = n[Nutrient.FIBER],
         )
-        val cur = _logSheet.value.draft ?: MealDraft(title = food.name, mealType = inferMealTypeNow(), source = "text")
+        val st = _logSheet.value
+        val cur = st.draft ?: MealDraft(title = food.name, mealType = inferMealTypeNow(), source = "text")
         val nextItems = cur.items + newItem
         val nextTitle = if (cur.items.isEmpty() && (cur.title == "Custom meal" || cur.title == "Meal")) {
             food.name
@@ -627,6 +671,7 @@ class CalsViewModel(application: Application) : AndroidViewModel(application) {
         }
         val next = cur.copy(title = nextTitle, items = nextItems)
         _logSheet.update { it.copy(draft = next, liveTotals = MealMath.totals(next, catalog)) }
+        persistPendingDraft(editingMealId = st.editingMealId, draft = next)
     }
 
     fun commitDraftMeal(saveToFavorites: Boolean, onDone: () -> Unit) {
@@ -642,7 +687,13 @@ class CalsViewModel(application: Application) : AndroidViewModel(application) {
             if (saveToFavorites) {
                 repo.saveFavorite(draft)
             }
-            resetLogSheet()
+            if (st.editingMealId == null) {
+                container.sessionStore.savePendingDraftJson(null)
+            }
+            _logSheet.value = LogMealUiState()
+            if (st.editingMealId != null) {
+                restorePersistedDraft()
+            }
             onDone()
         }
     }

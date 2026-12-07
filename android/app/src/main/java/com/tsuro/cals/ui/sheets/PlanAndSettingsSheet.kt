@@ -1,6 +1,8 @@
 package com.tsuro.cals.ui.sheets
 
 import android.Manifest
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Close
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -89,7 +91,10 @@ fun PlanAndSettingsSheet(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { it != androidx.compose.material3.SheetValue.Hidden },
+    )
     val deleteBusy by viewModel.deleteBusy.collectAsState()
     val profile = deckState.profile
 
@@ -122,6 +127,7 @@ fun PlanAndSettingsSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        dragHandle = null,
         containerColor = CalsSurface,
     ) {
         Column(
@@ -130,10 +136,22 @@ fun PlanAndSettingsSheet(
                 .navigationBarsPadding()
                 .imePadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 8.dp),
+                .padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Text("Plan, Goals & Settings", style = MaterialTheme.typography.headlineSmall)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Plan, Goals & Settings", style = MaterialTheme.typography.headlineSmall)
+                androidx.compose.material3.IconButton(onClick = onDismiss) {
+                    androidx.compose.material3.Icon(
+                        androidx.compose.material.icons.Icons.Outlined.Close,
+                        contentDescription = "Close",
+                    )
+                }
+            }
 
             // Adaptive TDEE Telemetry Card
             val t = deckState.targets

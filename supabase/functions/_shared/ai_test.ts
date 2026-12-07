@@ -85,3 +85,24 @@ Deno.test("requestJsonCompletion maps upstream failures and garbage to AiError",
   );
   assertEquals((err2 as AiError).status, 502);
 });
+
+Deno.test("requestJsonCompletion sets reasoning_effort=low, max_tokens>=8192, and retries truncated JSON", async () => {
+  const captured: Captured[] = [];
+  const out = await requestJsonCompletion({
+    system: "s",
+    userText: "u",
+    maxTokens: 2048,
+    apiKey: "k",
+    fetchImpl: mockFetch(
+      [
+        { status: 200, body: { choices: [{ finish_reason: "length", message: { content: '{"title":"Overnight Oa' } }] } },
+        { status: 200, body: okReply('{"title":"Overnight Oats"}') },
+      ],
+      captured,
+    ),
+  });
+  assertEquals(out, { title: "Overnight Oats" });
+  assertEquals(captured.length, 2);
+  assertEquals(captured[0].body.reasoning_effort, "low");
+  assertEquals(captured[0].body.max_tokens, 8192);
+});

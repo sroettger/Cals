@@ -42,7 +42,7 @@ Deno.serve(async (req) => {
       userText: prompt.user,
       imageBase64: request.image_base64,
       temperature: 0.2,
-      maxTokens: 2048,
+      maxTokens: 8192,
     });
     const result = normalizeMealAnalysis(raw, {
       allowedCatalogKeys: request.catalog_keys,

@@ -342,7 +342,7 @@ export function buildMealPrompt(req: AnalyzeMealRequest): BuiltPrompt {
     "Rules:",
     `- At most ${MAX_ITEMS} items. Every item MUST include your own best per-item macro estimate (kcal, protein_g, carbs_g, fat_g, fiber_g) for the stated grams, as a fallback.`,
     "- catalog_key: choose ONLY from the CATALOG_KEYS list provided by the user message, using the closest match for the item; if no key fits well, use null. Never invent keys.",
-    `- chips: at most ${MAX_CHIPS} disambiguation questions, only for the biggest calorie uncertainties (e.g. oil, sauce, portion size, milk type). Each chip has 2-3 options and EXACTLY ONE option with "default": true. The items must reflect the default option; deltas on other options are relative to the default (default deltas are 0). Use an empty array if nothing is ambiguous.`,
+    `- chips: at most ${MAX_CHIPS} disambiguation questions, only for the biggest calorie uncertainties (e.g. oil, sauce, protein scoop, milk type). When an option represents an added ingredient amount, include its weight in grams in parentheses in the label (e.g. "1 scoop protein (25g)", "1 tbsp olive oil (14g)"). Each chip has 2-3 options and EXACTLY ONE option with "default": true. The items must reflect the default option; deltas on other options are relative to the default (default deltas are 0). Use an empty array if nothing is ambiguous.`,
     "- drink: water_ml counts water from beverages (water, coffee, tea, milk, soda); caffeine_mg from coffee, tea, energy drinks, cola. Use 0 when none.",
     "- coach_note: at most 2 short sentences, encouraging and specific to the remaining budget, training day, and custom goals. No moralizing.",
     "- confidence reflects how certain the identification and portions are.",
