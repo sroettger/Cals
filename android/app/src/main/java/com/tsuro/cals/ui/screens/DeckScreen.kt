@@ -223,7 +223,10 @@ fun DeckScreen(
                 }
 
                 item {
-                    MacroBudgetCard(deckState = deckState)
+                    MacroBudgetCard(
+                        deckState = deckState,
+                        onOpenWeightSettings = { activeSheet = ActiveSheet.SETTINGS },
+                    )
                 }
 
                 if (showWeightsTrainingCard) {
@@ -442,7 +445,10 @@ private fun DeckTopBar(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun MacroBudgetCard(deckState: DeckUiState) {
+private fun MacroBudgetCard(
+    deckState: DeckUiState,
+    onOpenWeightSettings: () -> Unit,
+) {
     val t = deckState.targets
     val remKcal = t.kcal - deckState.consumedKcal
     val overBudget = remKcal < 0
@@ -478,11 +484,13 @@ private fun MacroBudgetCard(deckState: DeckUiState) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = CalsElevated,
+                    border = BorderStroke(1.dp, CalsBorder),
+                    modifier = Modifier.clickable(onClick = onOpenWeightSettings),
                 ) {
                     Text(
-                        text = "${t.trendWeightKg} kg",
+                        text = "${t.trendWeightKg} kg trend",
                         style = MaterialTheme.typography.labelMedium,
-                        color = CalsMuted,
+                        color = if (deckState.latestScaleWeightKg != null) CalsMint else CalsMuted,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                     )
                 }
@@ -553,6 +561,19 @@ private fun MacroBudgetCard(deckState: DeckUiState) {
                         text = "Hydration: ${hs.replaceFirstChar(Char::uppercase)}",
                         style = MaterialTheme.typography.bodySmall,
                         color = CalsMint,
+                    )
+                }
+                if (ck?.scaleWeightKg != null && ck.scaleWeightKg > 0) {
+                    Text(
+                        text = "Scale ${ck.scaleWeightKg}kg",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = CalsMint,
+                    )
+                } else if (deckState.latestScaleWeightKg != null) {
+                    Text(
+                        text = "Scale ${deckState.latestScaleWeightKg}kg",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = CalsMuted,
                     )
                 }
                 ck?.steps?.takeIf { it > 0 }?.let { steps ->

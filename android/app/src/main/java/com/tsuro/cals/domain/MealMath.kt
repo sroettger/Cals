@@ -203,4 +203,35 @@ object MealMath {
                 else -> item.copy(catalogKey = catalog.bestMatch(item.name)?.key)
             }
         }
+
+    /**
+     * Converts any active positive add-on disambiguation chips into concrete ingredient rows and
+     * synchronizes catalog-backed item macros before sending [draft] to Gemini for free-text refinement.
+     */
+    fun materializeForRefine(draft: MealDraft, catalog: UsdaNutrientCatalog): MealDraft {
+        var cur = draft
+        for (chip in draft.chips) {
+            val idx = cur.selections[chip.id] ?: chip.defaultIndex
+            val opt = chip.options.getOrNull(idx)
+            if (opt != null && opt.hasPositiveAddOnDelta) {
+                cur = convertChipToIngredient(cur, chip.id, catalog)
+            }
+        }
+        val syncedItems = cur.items.map { it ->
+            val food = catalog[it.catalogKey]
+            if (food != null) {
+                val n = food.nutrientsFor(it.grams)
+                it.copy(
+                    kcal = Math.round(n[Nutrient.KCAL] * 10.0) / 10.0,
+                    proteinG = Math.round(n[Nutrient.PROTEIN] * 10.0) / 10.0,
+                    carbsG = Math.round(n[Nutrient.CARBS] * 10.0) / 10.0,
+                    fatG = Math.round(n[Nutrient.FAT] * 10.0) / 10.0,
+                    fiberG = Math.round(n[Nutrient.FIBER] * 10.0) / 10.0,
+                )
+            } else {
+                it
+            }
+        }
+        return cur.copy(items = syncedItems)
+    }
 }

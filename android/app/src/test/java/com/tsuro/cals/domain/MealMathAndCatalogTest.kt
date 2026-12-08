@@ -150,5 +150,41 @@ class MealMathAndCatalogTest {
             report.warnings.any { it.contains("Coffee/tea", ignoreCase = true) || it.contains("iron", ignoreCase = true) },
         )
     }
+
+    @Test
+    fun expandedCatalogUmlautSynonymsAndMaterializeForRefine() {
+        assertTrue("Expected 300+ USDA foods, got ${catalog.foods.size}", catalog.foods.size >= 300)
+
+        assertTrue(catalog.search("Gruyère").any { it.key == "gruyere" })
+        assertTrue(catalog.search("Spätzle").any { it.key == "spaetzle_cooked" })
+        assertTrue(catalog.search("Knäckebrot").any { it.key == "crispbread_rye" })
+        assertTrue(catalog.search("Magerquark").any { it.key == "quark_lowfat" })
+        assertTrue(catalog.search("Hüttenkäse").any { it.key == "cottage_cheese" })
+        assertTrue(catalog.search("yoghurt").any { it.key.startsWith("greek_yogurt") || it.key == "yogurt_plain_whole" })
+        assertTrue(catalog.search("chili crisp").any { it.key == "chili_crisp_oil" })
+
+        val draftWithChip = MealDraft(
+            title = "Oats Bowl",
+            mealType = "breakfast",
+            items = listOf(MealItem(name = "Rolled oats", catalogKey = "oats_dry", grams = 60.0)),
+            chips = listOf(
+                MealChip(
+                    id = "scoop",
+                    question = "Protein scoop?",
+                    options = listOf(
+                        ChipOption(label = "None", default = true),
+                        ChipOption(label = "1 scoop whey protein (25g)", kcalDelta = 100.0, proteinDelta = 20.0),
+                    ),
+                )
+            ),
+            selections = mapOf("scoop" to 1),
+            chipScales = mapOf("scoop" to 0.8),
+        )
+        val materialized = MealMath.materializeForRefine(draftWithChip, catalog)
+        assertEquals(2, materialized.items.size)
+        assertTrue(materialized.items[0].kcal > 200.0) // Synced from catalog
+        assertEquals(20.0, materialized.items[1].grams, 0.01)
+    }
 }
+
 

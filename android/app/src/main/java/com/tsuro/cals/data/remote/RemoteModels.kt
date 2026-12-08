@@ -130,13 +130,22 @@ data class CoachContextDto(
 )
 
 @Serializable
+data class RefineDraftDto(
+    val title: String,
+    @SerialName("meal_type") val mealType: String? = null,
+    val items: List<MealItem> = emptyList(),
+    val drink: DrinkInfo = DrinkInfo(),
+)
+
+@Serializable
 data class AnalyzeMealRequestDto(
-    /** "photo" | "label" | "text" */
+    /** "photo" | "label" | "text" | "refine" */
     val mode: String,
     @SerialName("image_base64") val imageBase64: String? = null,
     val text: String? = null,
     @SerialName("meal_type") val mealType: String? = null,
     @SerialName("local_time") val localTime: String,
+    @SerialName("current_draft") val currentDraft: RefineDraftDto? = null,
     val context: CoachContextDto,
     @SerialName("catalog_keys") val catalogKeys: List<String>,
 )

@@ -21,6 +21,7 @@ import com.tsuro.cals.domain.CatalogFood
 import com.tsuro.cals.domain.DayTargets
 import com.tsuro.cals.domain.DayTrainingLoad
 import com.tsuro.cals.domain.DailyEnergyPoint
+import com.tsuro.cals.domain.DrinkInfo
 import com.tsuro.cals.domain.InferredWeightsSchedule
 import com.tsuro.cals.domain.LoggedMealTiming
 import com.tsuro.cals.domain.MealDraft
@@ -64,6 +65,8 @@ data class DeckUiState(
     val selectedDate: LocalDate = LocalDate.now(),
     val isToday: Boolean = true,
     val targets: DayTargets = AdaptiveTdeeEngine.compute(TdeeProfileInput(), emptyList(), LocalDate.now()),
+    val latestScaleWeightKg: Double? = null,
+    val latestScaleWeightDate: LocalDate? = null,
     val trainingLoad: DayTrainingLoad = DayTrainingLoad(),
     val inferredWeightsSchedule: InferredWeightsSchedule? = null,
     val consumedKcal: Int = 0,
@@ -85,12 +88,15 @@ data class DeckUiState(
 
 data class LogMealUiState(
     val analyzing: Boolean = false,
+    val refining: Boolean = false,
     val error: String? = null,
     val editingMealId: String? = null,
     val sourceFavoriteId: String? = null,
     val editingFavoriteTemplateId: String? = null,
     val draft: MealDraft? = null,
     val pendingThumbBytes: ByteArray? = null,
+    /** Transient in-memory JPEG base64 kept only while reviewing a fresh capture so AI corrections can re-inspect the photo. */
+    val pendingUploadJpegBase64: String? = null,
     val liveTotals: NutrientAmounts = NutrientAmounts.ZERO,
 )
 
@@ -123,6 +129,9 @@ class CalsViewModel(application: Application) : AndroidViewModel(application) {
     private val _hcConnected = MutableStateFlow(false)
     val hcConnected: StateFlow<Boolean> = _hcConnected.asStateFlow()
 
+    private val _hcWeightGranted = MutableStateFlow(false)
+    val hcWeightGranted: StateFlow<Boolean> = _hcWeightGranted.asStateFlow()
+
     private val _selectedDate = MutableStateFlow(LocalDate.now())
     val selectedDate: StateFlow<LocalDate> = _selectedDate.asStateFlow()
 
@@ -147,14 +156,15 @@ class CalsViewModel(application: Application) : AndroidViewModel(application) {
             if (sess == null) {
                 flowOf(DeckUiState(initialized = true))
             } else {
-                val windowStart = date.minusDays(27)
+                val mealsStart = date.minusDays(34)
+                val checkinsStart = date.minusDays(89)
                 combine(
                     repo.observeProfile(sess.userId),
-                    repo.observeMealsInRange(sess.userId, windowStart, date),
-                    repo.observeCheckinsInRange(sess.userId, windowStart, date),
+                    repo.observeMealsInRange(sess.userId, mealsStart, date),
+                    repo.observeCheckinsInRange(sess.userId, checkinsStart, date),
                     repo.observeFavorites(sess.userId),
-                ) { profile, meals28, checkins28, favs ->
-                    buildDeckState(profile, meals28, checkins28, favs, date, cloudChecked)
+                ) { profile, meals35, checkins90, favs ->
+                    buildDeckState(profile, meals35, checkins90, favs, date, cloudChecked)
                 }
             }
         }
@@ -196,8 +206,8 @@ class CalsViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun buildDeckState(
         profile: ProfileEntity?,
-        meals28: List<MealEntity>,
-        checkins28: List<DailyCheckinEntity>,
+        meals35: List<MealEntity>,
+        checkins90: List<DailyCheckinEntity>,
         favorites: List<FavoriteMealEntity>,
         date: LocalDate,
         cloudChecked: Boolean,
@@ -207,13 +217,21 @@ class CalsViewModel(application: Application) : AndroidViewModel(application) {
         val supplements = profile?.let { repo.decodeStringList(it.supplementStackJson) }.orEmpty()
         val isToday = date == LocalDate.now()
 
-        val mealsByDate = meals28.groupBy { it.dateKey }
-        val checkinsByDate = checkins28.associateBy { it.dateKey }
-        val workoutsByDate = checkins28.mapNotNull { ck ->
+        val mealsByDate = meals35.groupBy { it.dateKey }
+        val checkinsByDate = checkins90.associateBy { it.dateKey }
+        val workoutWindowStart = date.minusDays(27)
+        val workoutsByDate = checkins90.mapNotNull { ck ->
             val parsedDate = runCatching { LocalDate.parse(ck.dateKey) }.getOrNull() ?: return@mapNotNull null
+            if (parsedDate.isBefore(workoutWindowStart)) return@mapNotNull null
             val list = repo.decodeWorkouts(ck.workoutsJson)
             if (list.isEmpty()) null else parsedDate to list
         }.toMap()
+
+        val latestWeighed = checkins90
+            .filter { it.scaleWeightKg != null && it.scaleWeightKg > 0.0 && it.dateKey <= date.toString() }
+            .maxByOrNull { it.dateKey }
+        val latestScaleKg = latestWeighed?.scaleWeightKg
+        val latestScaleDate = latestWeighed?.dateKey?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
 
         val todayMealsRaw = mealsByDate[date.toString()].orEmpty()
         val todayFoodVitC = todayMealsRaw.sumOf { repo.decodeMealNutrients(it)[Nutrient.VIT_C] }
@@ -234,8 +252,8 @@ class CalsViewModel(application: Application) : AndroidViewModel(application) {
         )
         val inferredSchedule = WorkoutIntelligence.inferSchedule(workoutsByDate)
 
-        val energyPoints = (0L..27L).map { offset ->
-            val d = date.minusDays(27L - offset)
+        val energyPoints = (0L..34L).map { offset ->
+            val d = date.minusDays(34L - offset)
             val key = d.toString()
             val dayMeals = mealsByDate[key].orEmpty()
             val ck = checkinsByDate[key]
@@ -259,7 +277,7 @@ class CalsViewModel(application: Application) : AndroidViewModel(application) {
             sex = profile?.sex ?: "male",
             birthYear = profile?.birthYear ?: 1992,
             heightCm = profile?.heightCm ?: 175.0,
-            startWeightKg = profile?.startWeightKg ?: 75.0,
+            startWeightKg = latestScaleKg ?: profile?.startWeightKg ?: 75.0,
             physiqueMode = profile?.physiqueMode ?: "maintain",
             weeklyRatePct = profile?.weeklyRatePct ?: 0.5,
             trainingGoals = trainingGoals,
@@ -283,7 +301,7 @@ class CalsViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val radarStart = date.minusDays(6).toString()
-        val radarEntries = meals28
+        val radarEntries = meals35
             .filter { it.dateKey >= radarStart && it.dateKey <= date.toString() }
             .map { m ->
                 val draft = repo.decodeMealDraft(m)
@@ -314,6 +332,8 @@ class CalsViewModel(application: Application) : AndroidViewModel(application) {
             selectedDate = date,
             isToday = isToday,
             targets = targets,
+            latestScaleWeightKg = latestScaleKg,
+            latestScaleWeightDate = latestScaleDate,
             trainingLoad = trainingLoad,
             inferredWeightsSchedule = inferredSchedule,
             consumedKcal = todayMealsRaw.sumOf { it.calories }.roundToInt(),
@@ -347,6 +367,7 @@ class CalsViewModel(application: Application) : AndroidViewModel(application) {
             _syncing.value = true
             try {
                 _hcConnected.value = container.healthConnect.hasAnyPermission()
+                _hcWeightGranted.value = container.healthConnect.hasWeightReadPermission()
                 repo.syncHealthConnect()
                 repo.syncWithCloud()
             } finally {
@@ -358,6 +379,7 @@ class CalsViewModel(application: Application) : AndroidViewModel(application) {
     fun onHealthPermissionsResult() {
         viewModelScope.launch {
             _hcConnected.value = container.healthConnect.hasAnyPermission()
+            _hcWeightGranted.value = container.healthConnect.hasWeightReadPermission()
             repo.syncHealthConnect()
         }
     }
@@ -708,6 +730,7 @@ class CalsViewModel(application: Application) : AndroidViewModel(application) {
                     analyzing = false,
                     draft = draft,
                     pendingThumbBytes = thumbBytes,
+                    pendingUploadJpegBase64 = imageBase64,
                     liveTotals = MealMath.totals(draft, catalog),
                 )
                 persistPendingDraft(editingMealId = null, draft = draft)
@@ -718,6 +741,177 @@ class CalsViewModel(application: Application) : AndroidViewModel(application) {
                 }
             },
         )
+    }
+
+    /**
+     * Applies a free-text user correction (e.g. "That's quark not sour cream, swap cheddar for 40g Gruyere")
+     * against the current draft via Gemini, re-sending the in-memory meal photo when available.
+     */
+    fun refineDraftWithAi(instruction: String, onSuccessClear: () -> Unit = {}) {
+        val cleanInstruction = instruction.trim()
+        if (cleanInstruction.isBlank()) return
+        val st = _logSheet.value
+        val curDraft = st.draft ?: return
+        if (st.refining) return
+
+        viewModelScope.launch {
+            _logSheet.update { it.copy(refining = true, error = null) }
+            val result = if (curDraft.items.isEmpty()) {
+                repo.analyzeMealWithAi(
+                    mode = "text",
+                    imageBase64 = null,
+                    text = cleanInstruction,
+                    mealTypeHint = curDraft.mealType,
+                    context = buildCoachContext(),
+                )
+            } else {
+                repo.refineMealWithAi(
+                    draft = curDraft,
+                    correctionText = cleanInstruction,
+                    pendingImageBase64 = st.pendingUploadJpegBase64,
+                    context = buildCoachContext(),
+                )
+            }
+
+            result.fold(
+                onSuccess = { updated ->
+                    _logSheet.update { cur ->
+                        cur.copy(
+                            refining = false,
+                            error = null,
+                            draft = updated,
+                            liveTotals = MealMath.totals(updated, catalog),
+                        )
+                    }
+                    persistPendingDraft(
+                        editingMealId = st.editingMealId,
+                        draft = updated,
+                        editingFavoriteTemplateId = st.editingFavoriteTemplateId,
+                    )
+                    onSuccessClear()
+                },
+                onFailure = { err ->
+                    _logSheet.update {
+                        it.copy(refining = false, error = err.message ?: "Could not apply AI correction")
+                    }
+                },
+            )
+        }
+    }
+
+    /**
+     * Estimates any free-text food item via Gemini (even regional/packaged foods absent from the local USDA CSV)
+     * and appends or swaps it into the current draft without altering untouched ingredients.
+     */
+    fun addOrSwapCustomIngredientWithAi(
+        description: String,
+        replaceIndex: Int? = null,
+        onSuccessClear: () -> Unit = {},
+    ) {
+        val clean = description.trim()
+        if (clean.isBlank()) return
+        val st = _logSheet.value
+        if (st.refining) return
+
+        viewModelScope.launch {
+            _logSheet.update { it.copy(refining = true, error = null) }
+            val curDraft = _logSheet.value.draft
+                ?: MealDraft(title = clean.take(50), mealType = inferMealTypeNow(), source = "text")
+            val oldItem = replaceIndex?.let { curDraft.items.getOrNull(it) }
+            val hasExplicitDigits = clean.any(Char::isDigit)
+            val promptText = if (oldItem != null && !hasExplicitDigits) {
+                "$clean (${oldItem.grams.roundToInt()} g)"
+            } else {
+                clean
+            }
+
+            repo.analyzeMealWithAi(
+                mode = "text",
+                imageBase64 = null,
+                text = promptText,
+                mealTypeHint = curDraft.mealType,
+                context = buildCoachContext(),
+            ).fold(
+                onSuccess = { parsed ->
+                    if (parsed.items.isEmpty()) {
+                        _logSheet.update {
+                            it.copy(refining = false, error = "AI could not recognize \"$clean\" as a food item")
+                        }
+                        return@fold
+                    }
+                    val nextItems = curDraft.items.toMutableList()
+                    if (replaceIndex != null && replaceIndex in nextItems.indices) {
+                        nextItems.removeAt(replaceIndex)
+                        nextItems.addAll(replaceIndex, parsed.items)
+                    } else {
+                        nextItems.addAll(parsed.items)
+                    }
+                    val nextTitle = if (curDraft.items.isEmpty() && (curDraft.title == "Custom meal" || curDraft.title == "Meal")) {
+                        parsed.title.ifBlank { parsed.items.first().name }
+                    } else {
+                        curDraft.title
+                    }
+                    val nextDrink = DrinkInfo(
+                        waterMl = curDraft.drink.waterMl + parsed.drink.waterMl,
+                        caffeineMg = curDraft.drink.caffeineMg + parsed.drink.caffeineMg,
+                    )
+                    val next = curDraft.copy(
+                        title = nextTitle,
+                        items = nextItems,
+                        drink = nextDrink,
+                    )
+                    _logSheet.update {
+                        it.copy(
+                            refining = false,
+                            error = null,
+                            draft = next,
+                            liveTotals = MealMath.totals(next, catalog),
+                        )
+                    }
+                    persistPendingDraft(
+                        editingMealId = st.editingMealId,
+                        draft = next,
+                        editingFavoriteTemplateId = st.editingFavoriteTemplateId,
+                    )
+                    onSuccessClear()
+                },
+                onFailure = { err ->
+                    _logSheet.update {
+                        it.copy(refining = false, error = err.message ?: "Could not estimate ingredient")
+                    }
+                },
+            )
+        }
+    }
+
+    fun replaceDraftItemWithCatalogFood(index: Int, food: CatalogFood) {
+        val st = _logSheet.value
+        val cur = st.draft ?: return
+        val oldItem = cur.items.getOrNull(index) ?: return
+        val oldCategory = catalog[oldItem.catalogKey]?.category
+        val keepOldGrams = oldItem.grams in 5.0..1000.0 && (
+            oldCategory == food.category ||
+                food.category !in setOf("fat_oil", "condiment")
+            )
+        val grams = if (keepOldGrams) oldItem.grams else food.defaultServingGrams()
+        val n = food.nutrientsFor(grams)
+        val replacement = MealItem(
+            name = food.name,
+            catalogKey = food.key,
+            grams = grams,
+            kcal = n[Nutrient.KCAL],
+            proteinG = n[Nutrient.PROTEIN],
+            carbsG = n[Nutrient.CARBS],
+            fatG = n[Nutrient.FAT],
+            fiberG = n[Nutrient.FIBER],
+        )
+        updateDraft { draft ->
+            val updated = draft.items.toMutableList()
+            if (index in updated.indices) {
+                updated[index] = replacement
+            }
+            draft.copy(items = updated)
+        }
     }
 
     fun updateDraft(transform: (MealDraft) -> MealDraft) {

@@ -154,6 +154,7 @@ fun PlanAndSettingsSheet(
             }
 
             // Adaptive TDEE Telemetry Card
+            val hcWeightGranted by viewModel.hcWeightGranted.collectAsState()
             val t = deckState.targets
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -176,6 +177,25 @@ fun PlanAndSettingsSheet(
                         text = "Prior: ${t.priorTdeeKcal} kcal · Empirical: ${t.observedTdeeKcal?.let { "$it kcal" } ?: "calibrating (needs 10d logs & 7d weights)"} · Confidence ${(t.confidence * 100).toInt()}% · Trend weight ${t.trendWeightKg} kg",
                         style = MaterialTheme.typography.bodySmall,
                         color = CalsMuted,
+                    )
+                    val scaleStatusText = when {
+                        deckState.latestScaleWeightKg != null -> {
+                            val whenLabel = if (deckState.latestScaleWeightDate == deckState.selectedDate) {
+                                "today"
+                            } else {
+                                deckState.latestScaleWeightDate?.toString() ?: "recent"
+                            }
+                            val hcNote = if (hcWeightGranted) "Health Connect weight sync active" else "manual entry"
+                            "Latest scale weight: ${deckState.latestScaleWeightKg} kg ($whenLabel · $hcNote)"
+                        }
+                        hcWeightGranted -> "Health Connect weight sync active (no scale weigh-ins recorded in last 90 days yet)"
+                        hcConnected -> "Grant Weight read permission in Health Connect below to auto-sync your smart scale"
+                        else -> "Connect Health Connect below to auto-import smart-scale weight"
+                    }
+                    Text(
+                        text = scaleStatusText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (deckState.latestScaleWeightKg != null || hcWeightGranted) CalsMint else CalsMuted,
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),

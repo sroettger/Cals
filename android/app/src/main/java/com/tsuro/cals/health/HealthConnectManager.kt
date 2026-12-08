@@ -102,6 +102,8 @@ class HealthConnectManager(private val appContext: Context) {
 
     suspend fun hasAnyPermission(): Boolean = grantedPermissions().isNotEmpty()
 
+    suspend fun hasWeightReadPermission(): Boolean = PERM_READ_WEIGHT in grantedPermissions()
+
     suspend fun readRecentDays(daysBack: Long = 28L): Map<LocalDate, DailyHealthSnapshot> {
         val client = clientOrNull() ?: return emptyMap()
         val granted = runCatching { client.permissionController.getGrantedPermissions() }.getOrDefault(emptySet())
@@ -111,13 +113,15 @@ class HealthConnectManager(private val appContext: Context) {
         val today = LocalDate.now(zone)
         val startDate = today.minusDays(daysBack - 1)
         val startInstant = startDate.atStartOfDay(zone).toInstant()
+        val weightStartInstant = today.minusDays(maxOf(daysBack, 90L) - 1).atStartOfDay(zone).toInstant()
         val endInstant = Instant.now()
         val filter = TimeRangeFilter.between(startInstant, endInstant)
+        val weightFilter = TimeRangeFilter.between(weightStartInstant, endInstant)
 
         val weightByDay = HashMap<LocalDate, Double>()
         if (PERM_READ_WEIGHT in granted) {
             runCatching {
-                val res = client.readRecords(ReadRecordsRequest(WeightRecord::class, timeRangeFilter = filter))
+                val res = client.readRecords(ReadRecordsRequest(WeightRecord::class, timeRangeFilter = weightFilter))
                 for (r in res.records.sortedBy { it.time }) {
                     val d = r.time.atZone(zone).toLocalDate()
                     weightByDay[d] = Math.round(r.weight.inKilograms * 10.0) / 10.0

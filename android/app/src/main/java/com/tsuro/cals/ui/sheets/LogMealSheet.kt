@@ -29,6 +29,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
@@ -68,6 +69,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tsuro.cals.data.local.FavoriteMealEntity
+import com.tsuro.cals.domain.CatalogFood
 import com.tsuro.cals.domain.ChipOption
 import com.tsuro.cals.domain.MealChip
 import com.tsuro.cals.domain.MealDraft
@@ -109,7 +111,7 @@ fun LogMealSheet(
 
     val handleRequestClose = {
         when {
-            state.analyzing -> Unit // Prevent accidental back gesture mid-analysis
+            state.analyzing || state.refining -> Unit // Prevent accidental back gesture mid-analysis
             state.draft != null && state.editingMealId == null && state.editingFavoriteTemplateId == null -> {
                 showClosePrompt = true
             }
@@ -175,6 +177,9 @@ fun LogMealSheet(
                 viewModel = viewModel,
                 draft = curDraft,
                 totals = state.liveTotals,
+                refining = state.refining,
+                refineError = state.error,
+                hasPhotoInMemory = state.pendingUploadJpegBase64 != null,
                 isEditingMeal = state.editingMealId != null,
                 isEditingFavoriteTemplate = state.editingFavoriteTemplateId != null,
                 hasMatchingFavorite = hasMatchingFav,
@@ -422,6 +427,9 @@ private fun InteractiveReviewScreen(
     viewModel: CalsViewModel,
     draft: MealDraft,
     totals: NutrientAmounts,
+    refining: Boolean,
+    refineError: String?,
+    hasPhotoInMemory: Boolean,
     isEditingMeal: Boolean,
     isEditingFavoriteTemplate: Boolean,
     hasMatchingFavorite: Boolean,
@@ -430,10 +438,16 @@ private fun InteractiveReviewScreen(
 ) {
     var saveFavorite by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
+    var aiFixText by remember { mutableStateOf("") }
+    var swappingIndex by remember { mutableStateOf<Int?>(null) }
+    var swapQuery by remember { mutableStateOf("") }
     var confirmRetake by remember { mutableStateOf(false) }
 
     val searchHits = remember(searchQuery) {
-        if (searchQuery.length >= 2) viewModel.catalog.search(searchQuery, limit = 6) else emptyList()
+        if (searchQuery.trim().length >= 2) viewModel.catalog.search(searchQuery.trim(), limit = 8) else emptyList()
+    }
+    val swapHits = remember(swapQuery) {
+        if (swapQuery.trim().length >= 2) viewModel.catalog.search(swapQuery.trim(), limit = 6) else emptyList()
     }
 
     val headerTitle = when {
@@ -454,7 +468,10 @@ private fun InteractiveReviewScreen(
             onBack = onRequestClose,
             trailing = {
                 if (!isEditingMeal && !isEditingFavoriteTemplate) {
-                    TextButton(onClick = { confirmRetake = true }) {
+                    TextButton(
+                        onClick = { confirmRetake = true },
+                        enabled = !refining,
+                    ) {
                         Text("Retake", color = CalsMuted)
                     }
                 }
@@ -522,6 +539,101 @@ private fun InteractiveReviewScreen(
                 }
             }
 
+            // Free-text AI correction card ("Tell AI what's wrong or missing")
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = CalsSurface),
+                border = BorderStroke(1.dp, CalsMint.copy(alpha = 0.38f)),
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                Icons.Outlined.AutoAwesome,
+                                contentDescription = null,
+                                tint = CalsMint,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = "Something misidentified? Tell AI to fix it",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        if (hasPhotoInMemory) {
+                            Text(
+                                text = "Re-checks photo",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CalsMint,
+                            )
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = aiFixText,
+                        onValueChange = { aiFixText = it.take(500) },
+                        placeholder = {
+                            Text(
+                                "e.g. That's quark not sour cream, swap cheddar for 40g Gruyère, add 15g walnuts",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        },
+                        enabled = !refining,
+                        minLines = 1,
+                        maxLines = 3,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    if (!refineError.isNullOrBlank()) {
+                        Text(
+                            text = refineError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = CalsDanger,
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Button(
+                            onClick = {
+                                viewModel.refineDraftWithAi(aiFixText) {
+                                    aiFixText = ""
+                                    swappingIndex = null
+                                }
+                            },
+                            enabled = !refining && aiFixText.isNotBlank(),
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            if (refining) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = CalsBackground,
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text("Fixing with AI…")
+                            } else {
+                                Text("Fix with AI", fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+            }
+
             OutlinedTextField(
                 value = draft.title,
                 onValueChange = { next -> viewModel.updateDraft { it.copy(title = next.take(70)) } },
@@ -565,14 +677,43 @@ private fun InteractiveReviewScreen(
                 )
             }
 
-            // Editable ingredients with direct exact-gram typing + -25 / -5 / +5 / +25 steppers
+            // Editable ingredients with direct exact-gram typing, 1-tap Swap, & -25 / -5 / +5 / +25 steppers
             Text("Ingredients", style = MaterialTheme.typography.titleMedium)
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 draft.items.forEachIndexed { index, item ->
+                    val isSwappingThis = swappingIndex == index
                     IngredientRowCard(
                         item = item,
                         itemKey = "$index:${item.name}:${item.catalogKey}",
                         matchedFoodName = viewModel.catalog[item.catalogKey]?.name,
+                        isSwapping = isSwappingThis,
+                        swapQuery = if (isSwappingThis) swapQuery else "",
+                        swapHits = if (isSwappingThis) swapHits else emptyList(),
+                        refining = refining,
+                        onToggleSwap = {
+                            if (isSwappingThis) {
+                                swappingIndex = null
+                                swapQuery = ""
+                            } else {
+                                swappingIndex = index
+                                swapQuery = ""
+                            }
+                        },
+                        onSwapQueryChange = { swapQuery = it.take(70) },
+                        onSwapWithCatalogFood = { food ->
+                            viewModel.replaceDraftItemWithCatalogFood(index, food)
+                            swappingIndex = null
+                            swapQuery = ""
+                        },
+                        onSwapWithAi = {
+                            viewModel.addOrSwapCustomIngredientWithAi(
+                                description = swapQuery,
+                                replaceIndex = index,
+                            ) {
+                                swappingIndex = null
+                                swapQuery = ""
+                            }
+                        },
                         onGramsChanged = { newGrams ->
                             viewModel.updateDraft { cur ->
                                 val updated = cur.items.toMutableList()
@@ -583,6 +724,10 @@ private fun InteractiveReviewScreen(
                             }
                         },
                         onRemove = {
+                            if (swappingIndex == index) {
+                                swappingIndex = null
+                                swapQuery = ""
+                            }
                             viewModel.updateDraft { cur ->
                                 cur.copy(items = cur.items.filterIndexed { i, _ -> i != index })
                             }
@@ -591,16 +736,21 @@ private fun InteractiveReviewScreen(
                 }
             }
 
-            // Add USDA food search
+            // Add ingredient search (315+ USDA catalog + instant AI fallback for any food)
             OutlinedTextField(
                 value = searchQuery,
-                onValueChange = { searchQuery = it.take(50) },
-                label = { Text("Add USDA ingredient (e.g. banana, cocoa powder, matcha)") },
+                onValueChange = { searchQuery = it.take(70) },
+                label = { Text("Add any ingredient (USDA search or custom via AI)") },
+                placeholder = { Text("e.g. banana, Gruyère, Spätzle, 30g protein pudding") },
                 singleLine = true,
+                enabled = !refining,
                 modifier = Modifier.fillMaxWidth(),
             )
-            if (searchHits.isNotEmpty()) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (searchQuery.trim().length >= 2) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     searchHits.forEach { food ->
                         val defaultG = food.defaultServingGrams()
                         FilterChip(
@@ -612,6 +762,32 @@ private fun InteractiveReviewScreen(
                             label = { Text("+ ${food.name} (${defaultG.roundToInt()}g)") },
                         )
                     }
+                    FilterChip(
+                        selected = false,
+                        enabled = !refining,
+                        onClick = {
+                            viewModel.addOrSwapCustomIngredientWithAi(
+                                description = searchQuery,
+                                replaceIndex = null,
+                            ) {
+                                searchQuery = ""
+                            }
+                        },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Outlined.AutoAwesome,
+                                contentDescription = null,
+                                tint = CalsMint,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        },
+                        label = {
+                            Text(
+                                text = "Add \"${searchQuery.trim()}\" with AI",
+                                color = CalsMint,
+                            )
+                        },
+                    )
                 }
             }
 
@@ -845,11 +1021,20 @@ private fun DisambiguationChipCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun IngredientRowCard(
     item: MealItem,
     itemKey: String,
     matchedFoodName: String?,
+    isSwapping: Boolean,
+    swapQuery: String,
+    swapHits: List<CatalogFood>,
+    refining: Boolean,
+    onToggleSwap: () -> Unit,
+    onSwapQueryChange: (String) -> Unit,
+    onSwapWithCatalogFood: (CatalogFood) -> Unit,
+    onSwapWithAi: () -> Unit,
     onGramsChanged: (Double) -> Unit,
     onRemove: () -> Unit,
 ) {
@@ -857,7 +1042,7 @@ private fun IngredientRowCard(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = CalsElevated),
-        border = BorderStroke(1.dp, CalsBorder),
+        border = BorderStroke(1.dp, if (isSwapping) CalsMint.copy(alpha = 0.6f) else CalsBorder),
     ) {
         Column(
             modifier = Modifier.padding(12.dp),
@@ -895,8 +1080,71 @@ private fun IngredientRowCard(
                         }
                     }
                 }
-                IconButton(onClick = onRemove) {
-                    Icon(Icons.Outlined.Close, contentDescription = "Remove item", tint = CalsMuted)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    TextButton(
+                        onClick = onToggleSwap,
+                        enabled = !refining,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = if (isSwapping) "Cancel" else "Swap",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = CalsMint,
+                        )
+                    }
+                    IconButton(onClick = onRemove, enabled = !refining) {
+                        Icon(Icons.Outlined.Close, contentDescription = "Remove item", tint = CalsMuted)
+                    }
+                }
+            }
+
+            if (isSwapping) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(
+                        value = swapQuery,
+                        onValueChange = onSwapQueryChange,
+                        label = { Text("Replace \"${item.name}\" with…") },
+                        placeholder = { Text("e.g. Skyr, Gruyère, or 40g Bündnerfleisch") },
+                        singleLine = true,
+                        enabled = !refining,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (swapQuery.trim().length >= 2) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            swapHits.forEach { food ->
+                                FilterChip(
+                                    selected = false,
+                                    onClick = { onSwapWithCatalogFood(food) },
+                                    label = { Text("→ ${food.name}") },
+                                )
+                            }
+                            FilterChip(
+                                selected = false,
+                                enabled = !refining,
+                                onClick = onSwapWithAi,
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Outlined.AutoAwesome,
+                                        contentDescription = null,
+                                        tint = CalsMint,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        text = "Replace with \"${swapQuery.trim()}\" via AI",
+                                        color = CalsMint,
+                                    )
+                                },
+                            )
+                        }
+                    }
                 }
             }
 

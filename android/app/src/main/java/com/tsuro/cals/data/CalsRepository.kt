@@ -589,6 +589,7 @@ class CalsRepository(
         text: String?,
         mealTypeHint: String?,
         context: CoachContextDto,
+        currentDraft: com.tsuro.cals.data.remote.RefineDraftDto? = null,
     ): Result<MealDraft> {
         val localTime = DateTimeFormatter.ISO_LOCAL_DATE_TIME.format(LocalDateTime.now())
         val req = AnalyzeMealRequestDto(
@@ -597,6 +598,7 @@ class CalsRepository(
             text = text,
             mealType = mealTypeHint,
             localTime = localTime,
+            currentDraft = currentDraft,
             context = context,
             catalogKeys = catalog.keys,
         )
@@ -614,6 +616,34 @@ class CalsRepository(
                 coachNote = resp.coachNote.ifBlank { null },
                 confidence = resp.confidence,
                 source = mode,
+            )
+        }
+    }
+
+    suspend fun refineMealWithAi(
+        draft: MealDraft,
+        correctionText: String,
+        pendingImageBase64: String?,
+        context: CoachContextDto,
+    ): Result<MealDraft> {
+        val materialized = MealMath.materializeForRefine(draft, catalog)
+        val dto = com.tsuro.cals.data.remote.RefineDraftDto(
+            title = materialized.title,
+            mealType = materialized.mealType,
+            items = materialized.items,
+            drink = materialized.drink,
+        )
+        return analyzeMealWithAi(
+            mode = "refine",
+            imageBase64 = pendingImageBase64,
+            text = correctionText,
+            mealTypeHint = materialized.mealType,
+            context = context,
+            currentDraft = dto,
+        ).map { updated ->
+            updated.copy(
+                portionPct = draft.portionPct,
+                source = draft.source,
             )
         }
     }

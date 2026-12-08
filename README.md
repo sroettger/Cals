@@ -35,8 +35,9 @@ Deletes of meals/favorites are soft (`deleted_at`). There are intentionally no `
 `analyze-meal` request:
 
 ```json
-{ "mode": "photo|label|text", "image_base64": "<jpeg base64, no data: prefix, ≤ 6 MB>", "text": "...",
+{ "mode": "photo|label|text|refine", "image_base64": "<jpeg base64, no data: prefix, ≤ 6 MB>", "text": "...",
   "meal_type": "breakfast|lunch|dinner|snack", "local_time": "2026-12-06T12:30:00",
+  "current_draft": { "title": "...", "meal_type": "breakfast", "items": [], "drink": { "water_ml": 0, "caffeine_mg": 0 } },
   "context": { "physique_mode": "cut|maintain|lean_gain", "training_goals": [], "is_training_day": true,
                "is_deload_week": false, "remaining": { "kcal": 0, "protein_g": 0, "carbs_g": 0, "fat_g": 0, "fiber_g": 0 },
                "custom_goals": [], "today_workouts": [], "post_workout_recovery_needed": false,
