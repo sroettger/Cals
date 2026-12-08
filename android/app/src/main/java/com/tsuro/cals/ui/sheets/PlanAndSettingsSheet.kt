@@ -1,8 +1,6 @@
 package com.tsuro.cals.ui.sheets
 
 import android.Manifest
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Close
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -18,8 +16,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -32,17 +28,16 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -79,7 +74,7 @@ private val CUSTOM_PRESETS = listOf(
     "Lactose sensitive",
 )
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PlanAndSettingsSheet(
     viewModel: CalsViewModel,
@@ -91,10 +86,6 @@ fun PlanAndSettingsSheet(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
-    val sheetState = rememberModalBottomSheetState(
-        skipPartiallyExpanded = true,
-        confirmValueChange = { it != androidx.compose.material3.SheetValue.Hidden },
-    )
     val deleteBusy by viewModel.deleteBusy.collectAsState()
     val profile = deckState.profile
 
@@ -124,35 +115,47 @@ fun PlanAndSettingsSheet(
         eveningReminder = granted
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        dragHandle = null,
-        containerColor = CalsSurface,
+    SubViewSurface(
+        title = "Plan, Goals & Settings",
+        onClose = onDismiss,
+        bottomBar = {
+            androidx.compose.material3.HorizontalDivider(color = CalsBorder)
+            androidx.compose.material3.Surface(color = CalsSurface, modifier = Modifier.fillMaxWidth()) {
+                Button(
+                    onClick = {
+                        val customList = customGoalsText.lines().map { it.trim() }.filter { it.isNotEmpty() }
+                        viewModel.updatePlanSettings(
+                            sex = sex,
+                            birthYear = birthYearText.toIntOrNull() ?: 1992,
+                            heightCm = heightText.toDoubleOrNull() ?: 178.0,
+                            physiqueMode = physiqueMode,
+                            weeklyRatePct = weeklyRate.toDouble(),
+                            trainingDaysMask = trainingMask,
+                            isDeloadWeek = isDeloadWeek,
+                            trainingGoals = trainingGoals.toList(),
+                            customGoals = customList,
+                            eveningReminderEnabled = eveningReminder,
+                        )
+                        onDismiss()
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 12.dp)
+                        .height(50.dp),
+                ) {
+                    Text("Save Plan & Settings", fontWeight = FontWeight.SemiBold)
+                }
+            }
+        },
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
-                .imePadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 12.dp),
+                .padding(horizontal = 20.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("Plan, Goals & Settings", style = MaterialTheme.typography.headlineSmall)
-                androidx.compose.material3.IconButton(onClick = onDismiss) {
-                    androidx.compose.material3.Icon(
-                        androidx.compose.material.icons.Icons.Outlined.Close,
-                        contentDescription = "Close",
-                    )
-                }
-            }
-
             // Adaptive TDEE Telemetry Card
             val hcWeightGranted by viewModel.hcWeightGranted.collectAsState()
             val t = deckState.targets
@@ -443,31 +446,6 @@ fun PlanAndSettingsSheet(
                         )
                     }
                 }
-            }
-
-            Button(
-                onClick = {
-                    val customList = customGoalsText.lines().map { it.trim() }.filter { it.isNotEmpty() }
-                    viewModel.updatePlanSettings(
-                        sex = sex,
-                        birthYear = birthYearText.toIntOrNull() ?: 1992,
-                        heightCm = heightText.toDoubleOrNull() ?: 178.0,
-                        physiqueMode = physiqueMode,
-                        weeklyRatePct = weeklyRate.toDouble(),
-                        trainingDaysMask = trainingMask,
-                        isDeloadWeek = isDeloadWeek,
-                        trainingGoals = trainingGoals.toList(),
-                        customGoals = customList,
-                        eveningReminderEnabled = eveningReminder,
-                    )
-                    onDismiss()
-                },
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp),
-            ) {
-                Text("Save Plan & Settings", fontWeight = FontWeight.SemiBold)
             }
 
             // Account & Mandatory Delete Account & Data
