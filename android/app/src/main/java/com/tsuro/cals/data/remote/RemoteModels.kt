@@ -123,6 +123,10 @@ data class CoachContextDto(
     @SerialName("micro_gaps") val microGaps: List<MicroGapDto> = emptyList(),
     @SerialName("recent_meals") val recentMeals: List<String> = emptyList(),
     val supplements: List<String> = emptyList(),
+    @SerialName("today_workouts") val todayWorkouts: List<String> = emptyList(),
+    @SerialName("post_workout_recovery_needed") val postWorkoutRecoveryNeeded: Boolean = false,
+    @SerialName("tendon_recovery_focus") val tendonRecoveryFocus: Boolean = false,
+    @SerialName("recovery_biometrics") val recoveryBiometrics: String? = null,
 )
 
 @Serializable

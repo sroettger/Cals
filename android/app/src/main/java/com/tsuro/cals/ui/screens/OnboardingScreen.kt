@@ -47,7 +47,7 @@ import com.tsuro.cals.ui.theme.CalsMuted
 import com.tsuro.cals.ui.theme.CalsSurface
 
 private val DAY_LABELS = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
-private val GOAL_PRESETS = listOf("Hypertrophy", "Strength", "Running / Cardio", "Body Recomp", "Longevity")
+private val GOAL_PRESETS = listOf("Hypertrophy", "Strength", "Climbing / Tendons", "Running / Cardio", "Body Recomp", "Longevity")
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -83,6 +83,17 @@ fun OnboardingScreen(
         val hcW = deckState.checkin?.scaleWeightKg
         if (hcW != null && hcW > 30.0) {
             weightText = String.format("%.1f", hcW)
+        }
+    }
+
+    // Auto-prefill recurring workout days & focus if Weights / Health Connect workout history exists
+    LaunchedEffect(deckState.inferredWeightsSchedule) {
+        val inferred = deckState.inferredWeightsSchedule ?: return@LaunchedEffect
+        if (inferred.trainingDaysMask != 0) {
+            trainingMask = inferred.trainingDaysMask
+        }
+        inferred.detectedGoals.forEach { g ->
+            if (g !in selectedGoals) selectedGoals.add(g)
         }
     }
 

@@ -67,6 +67,7 @@ object AdaptiveTdeeEngine {
         history: List<DailyEnergyPoint>,
         forDate: LocalDate,
         isTrainingDayOverride: Boolean? = null,
+        trainingLoad: DayTrainingLoad? = null,
     ): DayTargets {
         val sorted = history
             .filter { !it.date.isAfter(forDate) && !it.date.isBefore(forDate.minusDays(35)) }
@@ -149,7 +150,8 @@ object AdaptiveTdeeEngine {
 
         val hasHypertrophyGoal = profile.trainingGoals.any { g ->
             val lower = g.lowercase()
-            "hypertrophy" in lower || "muscle" in lower || "strength" in lower || "lifting" in lower
+            "hypertrophy" in lower || "muscle" in lower || "strength" in lower ||
+                "lifting" in lower || "climb" in lower || "tendon" in lower
         }
         val proteinPerKg = when {
             profile.physiqueMode.equals("cut", ignoreCase = true) -> 2.2
@@ -161,23 +163,32 @@ object AdaptiveTdeeEngine {
         val baseCarbKcal = (baseTargetKcal - proteinG * 4.0 - fatG * 9.0).coerceAtLeast(50.0 * 4.0)
         val baseCarbsG = baseCarbKcal / 4.0
 
-        val isTrainingDay = isTrainingDayOverride ?: isScheduledTrainingDay(forDate, cleanMask)
+        val effectiveAutoTraining = if (trainingLoad?.autoPromoteToTrainingDay == true) true else null
+        val isTrainingDay = isTrainingDayOverride
+            ?: effectiveAutoTraining
+            ?: isScheduledTrainingDay(forDate, cleanMask)
+        val trainingCarbMult = trainingLoad?.trainingCarbMultiplier ?: 1.18
         val cycledCarbsG = if (trainingDaysPerWeek in 1..6) {
             if (isTrainingDay) {
-                baseCarbsG * 1.18
+                baseCarbsG * trainingCarbMult
             } else {
                 val restReduction = (0.18 * trainingDaysPerWeek.toDouble() / restDaysPerWeek.toDouble())
                     .coerceAtMost(0.15)
-                baseCarbsG * (1.0 - restReduction)
+                baseCarbsG * (1.0 - restReduction) * (trainingLoad?.unscheduledRecoveryCarbMultiplier ?: 1.0)
             }
         } else {
-            baseCarbsG
+            if (isTrainingDay && trainingLoad?.primaryModality == WorkoutModality.HEAVY_LOWER_OR_VO2) {
+                baseCarbsG * 1.06
+            } else {
+                baseCarbsG
+            }
         }
         val finalCarbsG = if (profile.isDeloadWeek) cycledCarbsG * 0.90 else cycledCarbsG
 
         val dayKcal = proteinG * 4.0 + finalCarbsG * 4.0 + fatG * 9.0
         val fiberG = ((dayKcal / 1000.0) * 14.0).coerceIn(18.0, 50.0)
-        val waterMl = latestWeight * 35.0 + if (isTrainingDay) 500.0 else 0.0
+        val extraWater = maxOf(if (isTrainingDay) 500 else 0, trainingLoad?.extraWaterMl ?: 0)
+        val waterMl = latestWeight * 35.0 + extraWater.toDouble()
 
         return DayTargets(
             kcal = dayKcal.roundToInt(),

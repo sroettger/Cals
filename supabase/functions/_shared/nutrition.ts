@@ -132,6 +132,10 @@ export interface CoachContext {
   micro_gaps: MicroGap[];
   recent_meals: string[];
   supplements: string[];
+  today_workouts: string[];
+  post_workout_recovery_needed: boolean;
+  tendon_recovery_focus: boolean;
+  recovery_biometrics: string;
 }
 
 export function normalizeContext(raw: unknown): CoachContext {
@@ -164,6 +168,10 @@ export function normalizeContext(raw: unknown): CoachContext {
     micro_gaps: gaps,
     recent_meals: strArray(c.recent_meals, 10, 80, true),
     supplements: strArray(c.supplements, 15, 60, true),
+    today_workouts: strArray(c.today_workouts, 6, 220, true),
+    post_workout_recovery_needed: c.post_workout_recovery_needed === true,
+    tendon_recovery_focus: c.tendon_recovery_focus === true,
+    recovery_biometrics: sanitizeUntrusted(c.recovery_biometrics, 160),
   };
 }
 
@@ -277,6 +285,22 @@ export function buildContextBlock(ctx: CoachContext): string {
     `Training focus: ${ctx.training_goals.length ? ctx.training_goals.join(", ") : "general fitness"}.`,
     `Remaining for today: ${r.kcal} kcal, ${r.protein_g} g protein, ${r.carbs_g} g carbs, ${r.fat_g} g fat, ${r.fiber_g} g fiber.`,
   ];
+  if (ctx.today_workouts.length) {
+    lines.push(`Completed workouts today: ${ctx.today_workouts.join("; ")}.`);
+  }
+  if (ctx.post_workout_recovery_needed) {
+    lines.push(
+      "Post-workout recovery window active: prioritize ~35-45 g leucine-rich protein plus digestible carbohydrates to replenish glycogen.",
+    );
+  }
+  if (ctx.tendon_recovery_focus) {
+    lines.push(
+      "Tendon / finger-strength load active (Beastmaker / climbing): favor Vitamin C (>=50 mg: kiwi, citrus, berries, bell pepper) paired with protein/collagen and omega-3s.",
+    );
+  }
+  if (ctx.recovery_biometrics) {
+    lines.push(`Wearable recovery biometrics: ${ctx.recovery_biometrics}.`);
+  }
   if (ctx.micro_gaps.length) {
     lines.push(
       `7-day micronutrient gaps: ${ctx.micro_gaps.map((g) => `${g.nutrient} ${g.pct_of_target}% of target`).join(", ")}.`,

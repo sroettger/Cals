@@ -101,6 +101,17 @@ class CalsRepository(
     fun encodeStringList(values: List<String>): String =
         json.encodeToString(values.map { it.trim() }.filter { it.isNotEmpty() }.distinct())
 
+    fun decodeWorkouts(rawJson: String?): List<com.tsuro.cals.domain.SyncedWorkoutSession> =
+        if (rawJson.isNullOrBlank()) {
+            emptyList()
+        } else {
+            runCatching { json.decodeFromString<List<com.tsuro.cals.domain.SyncedWorkoutSession>>(rawJson) }
+                .getOrDefault(emptyList())
+        }
+
+    fun encodeWorkouts(sessions: List<com.tsuro.cals.domain.SyncedWorkoutSession>): String =
+        if (sessions.isEmpty()) "[]" else json.encodeToString(sessions)
+
     fun decodeMealDraft(meal: MealEntity): MealDraft {
         val parsed = runCatching { json.parseToJsonElement(meal.itemsJson) }.getOrNull()
         return when (parsed) {
@@ -393,8 +404,10 @@ class CalsRepository(
                 !approxEq(cur.activeKcal, newActive) ||
                 !approxEq(cur.sleepHours, newSleep)
 
+            val encodedWorkouts = encodeWorkouts(snap.workouts)
             val localTelemetryChanged = cur == null ||
                 cur.exerciseMinutes != snap.exerciseMinutes ||
+                cur.workoutsJson != encodedWorkouts ||
                 cur.restingHrBpm != snap.restingHrBpm ||
                 !approxEq(cur.hrvMs, snap.hrvMs)
 
@@ -407,6 +420,7 @@ class CalsRepository(
                 activeKcal = newActive,
                 sleepHours = newSleep,
                 exerciseMinutes = snap.exerciseMinutes,
+                workoutsJson = encodedWorkouts,
                 restingHrBpm = snap.restingHrBpm ?: cur?.restingHrBpm,
                 hrvMs = snap.hrvMs ?: cur?.hrvMs,
                 updatedAtEpochMs = if (cloudChanged) now else (cur?.updatedAtEpochMs ?: now),
@@ -773,6 +787,7 @@ class CalsRepository(
             sleepHours = dto.sleepHours,
             isTrainingDayOverride = dto.isTrainingDayOverride,
             exerciseMinutes = existingLocal?.exerciseMinutes ?: 0,
+            workoutsJson = existingLocal?.workoutsJson ?: "[]",
             restingHrBpm = existingLocal?.restingHrBpm,
             hrvMs = existingLocal?.hrvMs,
             updatedAtEpochMs = TimestampUtil.parseEpochMillis(dto.updatedAt),

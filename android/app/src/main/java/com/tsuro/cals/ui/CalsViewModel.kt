@@ -19,7 +19,10 @@ import com.tsuro.cals.data.remote.RemainingBudgetDto
 import com.tsuro.cals.domain.AdaptiveTdeeEngine
 import com.tsuro.cals.domain.CatalogFood
 import com.tsuro.cals.domain.DayTargets
+import com.tsuro.cals.domain.DayTrainingLoad
 import com.tsuro.cals.domain.DailyEnergyPoint
+import com.tsuro.cals.domain.InferredWeightsSchedule
+import com.tsuro.cals.domain.LoggedMealTiming
 import com.tsuro.cals.domain.MealDraft
 import com.tsuro.cals.domain.MealItem
 import com.tsuro.cals.domain.MealMath
@@ -30,6 +33,7 @@ import com.tsuro.cals.domain.RadarMealEntry
 import com.tsuro.cals.domain.RadarReport
 import com.tsuro.cals.domain.Supplements
 import com.tsuro.cals.domain.TdeeProfileInput
+import com.tsuro.cals.domain.WorkoutIntelligence
 import com.tsuro.cals.health.HealthConnectAvailability
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -60,6 +64,8 @@ data class DeckUiState(
     val selectedDate: LocalDate = LocalDate.now(),
     val isToday: Boolean = true,
     val targets: DayTargets = AdaptiveTdeeEngine.compute(TdeeProfileInput(), emptyList(), LocalDate.now()),
+    val trainingLoad: DayTrainingLoad = DayTrainingLoad(),
+    val inferredWeightsSchedule: InferredWeightsSchedule? = null,
     val consumedKcal: Int = 0,
     val consumedProteinG: Int = 0,
     val consumedCarbsG: Int = 0,
@@ -129,7 +135,7 @@ class CalsViewModel(application: Application) : AndroidViewModel(application) {
     private val _deleteBusy = MutableStateFlow(false)
     val deleteBusy: StateFlow<Boolean> = _deleteBusy.asStateFlow()
 
-    private val _snackbarMessage = MutableStateFlow<String?>(null)
+    private val _snackbarMessage = MutableStateFlow(null as String?)
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
 
     val deckState: StateFlow<DeckUiState> = combine(
@@ -199,9 +205,34 @@ class CalsViewModel(application: Application) : AndroidViewModel(application) {
         val trainingGoals = profile?.let { repo.decodeStringList(it.trainingGoalsJson) }.orEmpty()
         val customGoals = profile?.let { repo.decodeStringList(it.customGoalsJson) }.orEmpty()
         val supplements = profile?.let { repo.decodeStringList(it.supplementStackJson) }.orEmpty()
+        val isToday = date == LocalDate.now()
 
         val mealsByDate = meals28.groupBy { it.dateKey }
         val checkinsByDate = checkins28.associateBy { it.dateKey }
+        val workoutsByDate = checkins28.mapNotNull { ck ->
+            val parsedDate = runCatching { LocalDate.parse(ck.dateKey) }.getOrNull() ?: return@mapNotNull null
+            val list = repo.decodeWorkouts(ck.workoutsJson)
+            if (list.isEmpty()) null else parsedDate to list
+        }.toMap()
+
+        val todayMealsRaw = mealsByDate[date.toString()].orEmpty()
+        val todayFoodVitC = todayMealsRaw.sumOf { repo.decodeMealNutrients(it)[Nutrient.VIT_C] }
+        val suppVitC = Supplements.dailyCredit(supplements)[Nutrient.VIT_C]
+
+        val trainingLoad = WorkoutIntelligence.evaluateDay(
+            todaySessions = workoutsByDate[date].orEmpty(),
+            yesterdaySessions = workoutsByDate[date.minusDays(1)].orEmpty(),
+            todayMeals = todayMealsRaw.map {
+                LoggedMealTiming(
+                    loggedAtEpochMs = it.loggedAtEpochMs,
+                    proteinG = it.proteinG,
+                    carbsG = it.carbsG,
+                )
+            },
+            vitaminCMgToday = todayFoodVitC + suppVitC,
+            isToday = isToday,
+        )
+        val inferredSchedule = WorkoutIntelligence.inferSchedule(workoutsByDate)
 
         val energyPoints = (0L..27L).map { offset ->
             val d = date.minusDays(27L - offset)
@@ -217,8 +248,12 @@ class CalsViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val todayCheckin = checkinsByDate[date.toString()]
-        val effectiveOverride = todayCheckin?.isTrainingDayOverride
-            ?: if ((todayCheckin?.exerciseMinutes ?: 0) >= 25) true else null
+        val effectiveOverride = when {
+            todayCheckin?.isTrainingDayOverride != null -> todayCheckin.isTrainingDayOverride
+            trainingLoad.sessions.isNotEmpty() -> null // Handled by trainingLoad.autoPromoteToTrainingDay
+            (todayCheckin?.exerciseMinutes ?: 0) >= 25 -> true
+            else -> null
+        }
 
         val tdeeInput = TdeeProfileInput(
             sex = profile?.sex ?: "male",
@@ -236,9 +271,9 @@ class CalsViewModel(application: Application) : AndroidViewModel(application) {
             history = energyPoints,
             forDate = date,
             isTrainingDayOverride = effectiveOverride,
+            trainingLoad = trainingLoad,
         )
 
-        val todayMealsRaw = mealsByDate[date.toString()].orEmpty()
         val mealCards = todayMealsRaw.map { entity ->
             MealCardModel(
                 entity = entity,
@@ -266,7 +301,6 @@ class CalsViewModel(application: Application) : AndroidViewModel(application) {
             catalog = catalog,
         )
 
-        val isToday = date == LocalDate.now()
         val hasDinnerOrEvening = todayMealsRaw.any { it.mealType.equals("dinner", ignoreCase = true) } ||
             (isToday && LocalTime.now().hour >= 18 && todayMealsRaw.isNotEmpty())
         val showHydrationPrompt = todayCheckin?.hydrationStatus == null && hasDinnerOrEvening
@@ -280,6 +314,8 @@ class CalsViewModel(application: Application) : AndroidViewModel(application) {
             selectedDate = date,
             isToday = isToday,
             targets = targets,
+            trainingLoad = trainingLoad,
+            inferredWeightsSchedule = inferredSchedule,
             consumedKcal = todayMealsRaw.sumOf { it.calories }.roundToInt(),
             consumedProteinG = todayMealsRaw.sumOf { it.proteinG }.roundToInt(),
             consumedCarbsG = todayMealsRaw.sumOf { it.carbsG }.roundToInt(),
@@ -508,6 +544,21 @@ class CalsViewModel(application: Application) : AndroidViewModel(application) {
         val nextOverride: Boolean = !state.targets.isTrainingDay
         viewModelScope.launch {
             repo.setTrainingDayOverride(state.selectedDate, nextOverride)
+        }
+    }
+
+    fun applyInferredWeightsSchedule(inferred: InferredWeightsSchedule) {
+        viewModelScope.launch {
+            repo.updateProfile { cur ->
+                val mergedGoals = (repo.decodeStringList(cur.trainingGoalsJson) + inferred.detectedGoals).distinct()
+                cur.copy(
+                    trainingDaysMask = inferred.trainingDaysMask,
+                    trainingGoalsJson = repo.encodeStringList(mergedGoals),
+                )
+            }
+            val daysPerWk = Integer.bitCount(inferred.trainingDaysMask and 0x7F)
+            val src = if (inferred.weightsSessionsCount > 0) "Weights" else "Health Connect"
+            _snackbarMessage.value = "Synced ${daysPerWk}d/wk schedule & focus from $src"
         }
     }
 
@@ -850,6 +901,17 @@ class CalsViewModel(application: Application) : AndroidViewModel(application) {
     private fun buildCoachContext(): CoachContextDto {
         val d = deckState.value
         val t = d.targets
+        val ck = d.checkin
+        val bioParts = buildList {
+            ck?.sleepHours?.takeIf { it > 0.0 }?.let { hrs ->
+                val tag = if (hrs < 6.5) " (short sleep — manage hunger/caffeine)" else ""
+                add("Sleep ${hrs}h$tag")
+            }
+            ck?.restingHrBpm?.takeIf { it > 0 }?.let { add("RHR $it bpm") }
+            ck?.hrvMs?.takeIf { it > 0.0 }?.let { add("HRV ${it.toInt()} ms") }
+            ck?.steps?.takeIf { it > 0 }?.let { add("$it steps") }
+            ck?.activeKcal?.takeIf { it > 0.0 }?.let { add("Active ${it.toInt()} kcal") }
+        }
         return CoachContextDto(
             physiqueMode = d.profile?.physiqueMode ?: "maintain",
             trainingGoals = d.trainingGoals,
@@ -868,6 +930,10 @@ class CalsViewModel(application: Application) : AndroidViewModel(application) {
             },
             recentMeals = d.meals.takeLast(6).map { it.entity.title },
             supplements = d.supplementStack.mapNotNull { Supplements.byId(it)?.label },
+            todayWorkouts = d.trainingLoad.sessions.map { it.formatForCoachPrompt() },
+            postWorkoutRecoveryNeeded = d.trainingLoad.postWorkoutSession != null,
+            tendonRecoveryFocus = d.trainingLoad.tendonSynthesisActive,
+            recoveryBiometrics = bioParts.takeIf { it.isNotEmpty() }?.joinToString(", "),
         )
     }
 

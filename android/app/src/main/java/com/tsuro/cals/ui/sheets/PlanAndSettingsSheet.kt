@@ -71,7 +71,7 @@ import com.tsuro.cals.ui.theme.CalsMuted
 import com.tsuro.cals.ui.theme.CalsSurface
 
 private val DAYS = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
-private val FOCUS_TAGS = listOf("Hypertrophy", "Strength", "Running / Cardio", "Body Recomp", "Longevity")
+private val FOCUS_TAGS = listOf("Hypertrophy", "Strength", "Climbing / Tendons", "Running / Cardio", "Body Recomp", "Longevity")
 private val CUSTOM_PRESETS = listOf(
     "Hard stool — boost soluble fiber & hydration",
     "Loose stool — gentle soluble fiber, limit greasy meals",
@@ -238,7 +238,28 @@ fun PlanAndSettingsSheet(
                         )
                     }
 
-                    Text("Scheduled training days (+18% carbs):", style = MaterialTheme.typography.bodySmall, color = CalsMuted)
+                    val inferred = deckState.inferredWeightsSchedule
+                    if (inferred != null && inferred.trainingDaysMask != 0) {
+                        val srcLabel = if (inferred.weightsSessionsCount > 0) {
+                            "Weights (${inferred.weightsSessionsCount} sessions)"
+                        } else {
+                            "Health Connect (${inferred.totalSessionsCount} sessions)"
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                trainingMask = inferred.trainingDaysMask
+                                inferred.detectedGoals.forEach { g ->
+                                    if (g !in trainingGoals) trainingGoals.add(g)
+                                }
+                                viewModel.applyInferredWeightsSchedule(inferred)
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Sync days & focus from $srcLabel")
+                        }
+                    }
+
+                    Text("Scheduled training days (+18–22% carbs):", style = MaterialTheme.typography.bodySmall, color = CalsMuted)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         DAYS.forEachIndexed { idx, label ->
                             val bit = 1 shl idx

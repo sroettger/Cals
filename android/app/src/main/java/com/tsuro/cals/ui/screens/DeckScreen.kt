@@ -39,11 +39,13 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -56,9 +58,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.tsuro.cals.domain.SyncedWorkoutSession
+import com.tsuro.cals.domain.WEIGHTS_PACKAGE
+import com.tsuro.cals.domain.WorkoutModality
 import com.tsuro.cals.health.HealthConnectAvailability
 import com.tsuro.cals.ui.CalsViewModel
 import com.tsuro.cals.ui.DeckUiState
@@ -81,6 +87,7 @@ import com.tsuro.cals.ui.theme.CalsSurface
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import kotlin.math.roundToInt
 
 private enum class ActiveSheet {
     NONE,
@@ -100,6 +107,7 @@ fun DeckScreen(
     hcAvailability: HealthConnectAvailability,
     onRequestHealthConnect: () -> Unit,
 ) {
+    val context = LocalContext.current
     val syncing by viewModel.syncing.collectAsState()
     val snackMsg by viewModel.snackbarMessage.collectAsState()
     val logState by viewModel.logSheet.collectAsState()
@@ -108,13 +116,24 @@ fun DeckScreen(
     var activeSheet by remember { mutableStateOf(ActiveSheet.NONE) }
     var coachInitialMode by remember { mutableStateOf("gap") }
 
+    val weightsLaunchIntent = remember(context) {
+        runCatching { context.packageManager.getLaunchIntentForPackage(WEIGHTS_PACKAGE) }.getOrNull()
+    }
+
     LaunchedEffect(snackMsg) {
         val m = snackMsg ?: return@LaunchedEffect
         snackbarHostState.showSnackbar(m)
         viewModel.consumeSnackbar()
     }
 
-    val hasUnsavedDraft = logState.draft != null && logState.editingMealId == null
+    val hasUnsavedDraft = logState.draft != null &&
+        logState.editingMealId == null &&
+        logState.editingFavoriteTemplateId == null
+
+    val load = deckState.trainingLoad
+    val showWeightsTrainingCard = load.sessions.isNotEmpty() ||
+        load.tendonSynthesisActive ||
+        (deckState.isToday && deckState.targets.isTrainingDay && weightsLaunchIntent != null)
 
     Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
@@ -193,7 +212,7 @@ fun DeckScreen(
                                         color = CalsMuted,
                                     )
                                 }
-                                androidx.compose.material3.TextButton(
+                                TextButton(
                                     onClick = { viewModel.discardDraft() }
                                 ) {
                                     Text("Discard", color = CalsDanger)
@@ -205,6 +224,25 @@ fun DeckScreen(
 
                 item {
                     MacroBudgetCard(deckState = deckState)
+                }
+
+                if (showWeightsTrainingCard) {
+                    item {
+                        WeightsTrainingCard(
+                            deckState = deckState,
+                            canOpenWeights = weightsLaunchIntent != null,
+                            onOpenWeights = {
+                                weightsLaunchIntent?.let { intent ->
+                                    runCatching { context.startActivity(intent) }
+                                }
+                            },
+                            onSolvePostWorkoutMeal = {
+                                viewModel.requestCoachGap()
+                                coachInitialMode = "gap"
+                                activeSheet = ActiveSheet.COACH
+                            },
+                        )
+                    }
                 }
 
                 if (deckState.showHydrationPrompt) {
@@ -323,13 +361,24 @@ private fun DeckTopBar(
         deckState.selectedDate.format(DateTimeFormatter.ofPattern("EEE, MMM d"))
     }
     val t = deckState.targets
+    val load = deckState.trainingLoad
     val dayBadgeText = when {
         t.isDeloadWeek && t.isTrainingDay -> "DELOAD · LIFT"
         t.isDeloadWeek -> "DELOAD · REST"
+        t.isTrainingDay && load.primaryModality == WorkoutModality.HEAVY_LOWER_OR_VO2 ->
+            if (load.hasWeightsSession) "WEIGHTS · LOWER/VO₂" else "LOWER / VO₂"
+        t.isTrainingDay && load.primaryModality == WorkoutModality.CLIMBING -> "CLIMBING DAY"
+        t.isTrainingDay && load.hasWeightsSession -> "WEIGHTS · LIFT"
         t.isTrainingDay -> "TRAINING DAY"
+        load.primaryModality == WorkoutModality.FINGERBOARD -> "REST · FINGERS"
+        load.primaryModality == WorkoutModality.RECOVERY_CARDIO -> "REST · Z2"
         else -> "REST DAY"
     }
-    val dayBadgeColor = if (t.isTrainingDay) CalsCarbs else CalsMuted
+    val dayBadgeColor = when {
+        t.isTrainingDay -> CalsCarbs
+        load.primaryModality == WorkoutModality.FINGERBOARD -> CalsMint
+        else -> CalsMuted
+    }
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -509,12 +558,234 @@ private fun MacroBudgetCard(deckState: DeckUiState) {
                 ck?.steps?.takeIf { it > 0 }?.let { steps ->
                     Text("$steps steps", style = MaterialTheme.typography.bodySmall, color = CalsMuted)
                 }
+                ck?.activeKcal?.takeIf { it > 0 }?.let { kcal ->
+                    Text("Active ${kcal.roundToInt()}kcal", style = MaterialTheme.typography.bodySmall, color = CalsMuted)
+                }
                 ck?.sleepHours?.takeIf { it > 0 }?.let { sleep ->
-                    Text("Sleep ${sleep}h", style = MaterialTheme.typography.bodySmall, color = CalsMuted)
+                    Text(
+                        text = "Sleep ${sleep}h",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (sleep < 6.5) CalsCarbs else CalsMuted,
+                    )
+                }
+                ck?.restingHrBpm?.takeIf { it > 0 }?.let { rhr ->
+                    Text("RHR ${rhr}bpm", style = MaterialTheme.typography.bodySmall, color = CalsMuted)
                 }
                 ck?.hrvMs?.takeIf { it > 0 }?.let { hrv ->
                     Text("HRV ${hrv.toInt()}ms", style = MaterialTheme.typography.bodySmall, color = CalsMuted)
                 }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun WeightsTrainingCard(
+    deckState: DeckUiState,
+    canOpenWeights: Boolean,
+    onOpenWeights: () -> Unit,
+    onSolvePostWorkoutMeal: () -> Unit,
+) {
+    val load = deckState.trainingLoad
+    val t = deckState.targets
+    val borderColor = when {
+        load.postWorkoutSession != null -> CalsMint.copy(alpha = 0.65f)
+        load.primaryModality == WorkoutModality.HEAVY_LOWER_OR_VO2 -> CalsCarbs.copy(alpha = 0.45f)
+        else -> CalsBorder
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = CalsSurface),
+        border = BorderStroke(1.dp, borderColor),
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = if (load.hasWeightsSession || canOpenWeights) "Weights & Training" else "Training & Recovery",
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                if (canOpenWeights) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = CalsElevated,
+                        border = BorderStroke(1.dp, CalsBorder),
+                        modifier = Modifier.clickable(onClick = onOpenWeights),
+                    ) {
+                        Text(
+                            text = "Open Weights ↗",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = CalsMint,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        )
+                    }
+                }
+            }
+
+            if (load.sessions.isEmpty() && deckState.isToday && t.isTrainingDay) {
+                Text(
+                    text = "Scheduled training day · Carbs boosted to ${t.carbsG}g & fluids to ${t.waterMl}ml. Your completed Weights session will appear here automatically via Health Connect.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = CalsMuted,
+                )
+            }
+
+            load.sessions.forEach { session ->
+                WorkoutSessionRow(session = session)
+            }
+
+            load.postWorkoutSession?.let { post ->
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = CalsMint.copy(alpha = 0.10f),
+                    border = BorderStroke(1.dp, CalsMint.copy(alpha = 0.35f)),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "Post-workout recovery (${load.minutesSincePostWorkout}m ago)",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = CalsMint,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "Aim for ~35–40g leucine-rich protein + carbs next to refuel ${post.title}.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = CalsMuted,
+                        )
+                        OutlinedButton(
+                            onClick = onSolvePostWorkoutMeal,
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            Text("Post-Workout Meal Ideas", color = CalsMint)
+                        }
+                    }
+                }
+            }
+
+            if (load.tendonSynthesisActive) {
+                val vitCInt = load.vitaminCMgToday.roundToInt()
+                val covered = load.vitaminCCoveredForTendons
+                val cueColor = if (covered) CalsMint else CalsCarbs
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = cueColor.copy(alpha = 0.10f),
+                    border = BorderStroke(1.dp, cueColor.copy(alpha = 0.35f)),
+                ) {
+                    Text(
+                        text = if (covered) {
+                            "✓ Finger & tendon synthesis covered ($vitCInt mg Vitamin C logged) · keep daily protein on target."
+                        } else {
+                            "Tendon / Finger Load ($vitCInt/50 mg Vitamin C today): pair ~15g collagen or protein with kiwi, citrus, berries, or bell pepper."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (covered) CalsMint else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(12.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun WorkoutSessionRow(session: SyncedWorkoutSession) {
+    val badgeColor = when (session.modality) {
+        WorkoutModality.HEAVY_LOWER_OR_VO2 -> CalsCarbs
+        WorkoutModality.UPPER_STRENGTH -> CalsProtein
+        WorkoutModality.CLIMBING, WorkoutModality.FINGERBOARD -> CalsMint
+        WorkoutModality.RECOVERY_CARDIO -> CalsMuted
+    }
+    val metaText = buildList {
+        if (session.durationMin > 0) add("${session.durationMin} min")
+        session.activeKcal?.takeIf { it > 0 }?.let { add("$it kcal") }
+        if (session.endEpochMs > 0L) {
+            val timeStr = runCatching {
+                Instant.ofEpochMilli(session.endEpochMs)
+                    .atZone(ZoneId.systemDefault())
+                    .format(DateTimeFormatter.ofPattern("HH:mm"))
+            }.getOrNull()
+            if (timeStr != null) add(timeStr)
+        }
+    }.joinToString(" · ")
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = CalsElevated,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (session.isFromWeights) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = CalsMint.copy(alpha = 0.16f),
+                        ) {
+                            Text(
+                                text = "WEIGHTS",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CalsMint,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = badgeColor.copy(alpha = 0.16f),
+                    ) {
+                        Text(
+                            text = session.modalityBadge(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = badgeColor,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+                Text(
+                    text = metaText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = CalsMuted,
+                )
+            }
+            Text(
+                text = session.title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+            )
+            session.highlights?.takeIf { it.isNotBlank() }?.let { notes ->
+                Text(
+                    text = notes,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = CalsMuted,
+                )
             }
         }
     }

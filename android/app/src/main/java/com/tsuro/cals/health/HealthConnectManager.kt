@@ -24,13 +24,17 @@ import androidx.health.connect.client.units.Energy
 import androidx.health.connect.client.units.Mass
 import androidx.health.connect.client.units.Volume
 import com.tsuro.cals.data.local.MealEntity
+import com.tsuro.cals.domain.HcExerciseCategory
 import com.tsuro.cals.domain.Nutrient
 import com.tsuro.cals.domain.NutrientAmounts
+import com.tsuro.cals.domain.SyncedWorkoutSession
+import com.tsuro.cals.domain.WorkoutIntelligence
 import kotlinx.serialization.json.Json
 import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import kotlin.math.roundToInt
 
 enum class HealthConnectAvailability {
     AVAILABLE,
@@ -45,13 +49,15 @@ data class DailyHealthSnapshot(
     val activeKcal: Double? = null,
     val sleepHours: Double? = null,
     val exerciseMinutes: Int = 0,
+    val workouts: List<SyncedWorkoutSession> = emptyList(),
     val restingHrBpm: Int? = null,
     val hrvMs: Double? = null,
 )
 
 /**
  * Two-way Android Health Connect bridge:
- * - Reads weight, exercise sessions, steps, active energy, sleep, resting HR, and HRV over a 28-day window.
+ * - Reads weight, rich exercise sessions (including sibling `com.tsuro.weights` splits, lift highlights,
+ *   Beastmaker fingerboard sessions & matched active kcal), steps, active energy, sleep, resting HR, and HRV.
  * - Writes logged meals (`NutritionRecord`, including macros + vitamins/minerals) and beverages (`HydrationRecord`)
  *   keyed deterministically by `clientRecordId = meal.id` so edits/deletes never duplicate records.
  */
@@ -131,10 +137,12 @@ class HealthConnectManager(private val appContext: Context) {
         }
 
         val activeKcalByDay = HashMap<LocalDate, Double>()
+        val rawActiveRecords = ArrayList<ActiveCaloriesBurnedRecord>()
         if (PERM_READ_ACTIVE_KCAL in granted) {
             runCatching {
                 val res = client.readRecords(ReadRecordsRequest(ActiveCaloriesBurnedRecord::class, timeRangeFilter = filter))
                 for (r in res.records) {
+                    rawActiveRecords += r
                     val d = r.startTime.atZone(zone).toLocalDate()
                     activeKcalByDay[d] = (activeKcalByDay[d] ?: 0.0) + r.energy.inKilocalories
                 }
@@ -142,13 +150,35 @@ class HealthConnectManager(private val appContext: Context) {
         }
 
         val exerciseMinByDay = HashMap<LocalDate, Int>()
+        val workoutsByDay = HashMap<LocalDate, MutableList<SyncedWorkoutSession>>()
         if (PERM_READ_EXERCISE in granted) {
             runCatching {
                 val res = client.readRecords(ReadRecordsRequest(ExerciseSessionRecord::class, timeRangeFilter = filter))
-                for (r in res.records) {
-                    val d = r.startTime.atZone(zone).toLocalDate()
+                val seenIds = HashSet<String>()
+                for (r in res.records.sortedBy { it.startTime }) {
+                    val dedupKey = r.metadata.clientRecordId?.takeIf { it.isNotBlank() } ?: r.metadata.id
+                    if (dedupKey.isNotBlank() && !seenIds.add(dedupKey)) continue
+
                     val mins = Duration.between(r.startTime, r.endTime).toMinutes().coerceAtLeast(0L).toInt()
+                    if (mins < 2) continue
+
+                    val d = r.startTime.atZone(zone).toLocalDate()
                     exerciseMinByDay[d] = (exerciseMinByDay[d] ?: 0) + mins
+
+                    val originPkg = r.metadata.dataOrigin.packageName
+                    val matchedKcal = matchSessionActiveKcal(r, originPkg, rawActiveRecords)
+                    val session = WorkoutIntelligence.classifySession(
+                        id = dedupKey.ifBlank { "${originPkg}_${r.startTime.toEpochMilli()}" },
+                        originPackage = originPkg,
+                        rawTitle = r.title,
+                        rawNotes = r.notes,
+                        category = mapHcExerciseType(r.exerciseType),
+                        durationMin = mins,
+                        activeKcal = matchedKcal,
+                        startEpochMs = r.startTime.toEpochMilli(),
+                        endEpochMs = r.endTime.toEpochMilli(),
+                    )
+                    workoutsByDay.getOrPut(d) { ArrayList() }.add(session)
                 }
             }
         }
@@ -158,10 +188,14 @@ class HealthConnectManager(private val appContext: Context) {
             runCatching {
                 val res = client.readRecords(ReadRecordsRequest(SleepSessionRecord::class, timeRangeFilter = filter))
                 for (r in res.records) {
-                    // Attribute overnight sleep to the wake-up date
+                    // Attribute overnight sleep to the wake-up date and subtract awake stages when recorded
                     val wakeDate = r.endTime.atZone(zone).toLocalDate()
-                    val hrs = Duration.between(r.startTime, r.endTime).toMinutes() / 60.0
-                    sleepHoursByDay[wakeDate] = Math.round(((sleepHoursByDay[wakeDate] ?: 0.0) + hrs) * 10.0) / 10.0
+                    val totalMin = Duration.between(r.startTime, r.endTime).toMinutes().coerceAtLeast(0L)
+                    val awakeMin = r.stages
+                        .filter { it.stage in AWAKE_SLEEP_STAGES }
+                        .sumOf { Duration.between(it.startTime, it.endTime).toMinutes().coerceAtLeast(0L) }
+                    val asleepHrs = (totalMin - awakeMin).coerceAtLeast(0L) / 60.0
+                    sleepHoursByDay[wakeDate] = Math.round(((sleepHoursByDay[wakeDate] ?: 0.0) + asleepHrs) * 10.0) / 10.0
                 }
             }
         }
@@ -189,7 +223,8 @@ class HealthConnectManager(private val appContext: Context) {
         }
 
         val allDates = (weightByDay.keys + stepsByDay.keys + activeKcalByDay.keys +
-            exerciseMinByDay.keys + sleepHoursByDay.keys + rhrByDay.keys + hrvByDay.keys).toSortedSet()
+            exerciseMinByDay.keys + workoutsByDay.keys + sleepHoursByDay.keys +
+            rhrByDay.keys + hrvByDay.keys).toSortedSet()
 
         return allDates.associateWith { d ->
             DailyHealthSnapshot(
@@ -199,6 +234,7 @@ class HealthConnectManager(private val appContext: Context) {
                 activeKcal = activeKcalByDay[d]?.let { Math.round(it).toDouble() },
                 sleepHours = sleepHoursByDay[d],
                 exerciseMinutes = exerciseMinByDay[d] ?: 0,
+                workouts = workoutsByDay[d].orEmpty(),
                 restingHrBpm = rhrByDay[d],
                 hrvMs = hrvByDay[d],
             )
@@ -316,6 +352,72 @@ class HealthConnectManager(private val appContext: Context) {
         }
     }
 
+    private fun matchSessionActiveKcal(
+        session: ExerciseSessionRecord,
+        originPkg: String,
+        activeRecords: List<ActiveCaloriesBurnedRecord>,
+    ): Int? {
+        if (activeRecords.isEmpty()) return null
+        val sessionClientId = session.metadata.clientRecordId
+        if (!sessionClientId.isNullOrBlank()) {
+            val direct = activeRecords.firstOrNull {
+                it.metadata.clientRecordId == "${sessionClientId}_kcal"
+            }
+            if (direct != null) {
+                return direct.energy.inKilocalories.roundToInt().takeIf { it > 0 }
+            }
+        }
+
+        val paddedStart = session.startTime.minusSeconds(120)
+        val paddedEnd = session.endTime.plusSeconds(120)
+        val samePkg = activeRecords.filter { r ->
+            r.metadata.dataOrigin.packageName == originPkg &&
+                !r.startTime.isBefore(paddedStart) &&
+                !r.endTime.isAfter(paddedEnd)
+        }
+        if (samePkg.isNotEmpty()) {
+            return samePkg.sumOf { it.energy.inKilocalories }.roundToInt().takeIf { it > 0 }
+        }
+
+        val sessionDurSec = Duration.between(session.startTime, session.endTime).seconds.coerceAtLeast(60L)
+        val boundedAny = activeRecords.filter { r ->
+            val recDurSec = Duration.between(r.startTime, r.endTime).seconds
+            !r.startTime.isBefore(paddedStart) &&
+                !r.endTime.isAfter(paddedEnd) &&
+                recDurSec <= sessionDurSec + 300L
+        }
+        return boundedAny.takeIf { it.isNotEmpty() }
+            ?.sumOf { it.energy.inKilocalories }
+            ?.roundToInt()
+            ?.takeIf { it > 0 }
+    }
+
+    private fun mapHcExerciseType(exerciseType: Int): HcExerciseCategory = when (exerciseType) {
+        ExerciseSessionRecord.EXERCISE_TYPE_ROCK_CLIMBING -> HcExerciseCategory.CLIMBING
+        ExerciseSessionRecord.EXERCISE_TYPE_HIGH_INTENSITY_INTERVAL_TRAINING -> HcExerciseCategory.HIIT
+        ExerciseSessionRecord.EXERCISE_TYPE_STRENGTH_TRAINING,
+        ExerciseSessionRecord.EXERCISE_TYPE_WEIGHTLIFTING,
+        ExerciseSessionRecord.EXERCISE_TYPE_CALISTHENICS,
+        ExerciseSessionRecord.EXERCISE_TYPE_BOOT_CAMP -> HcExerciseCategory.STRENGTH
+        ExerciseSessionRecord.EXERCISE_TYPE_WALKING,
+        ExerciseSessionRecord.EXERCISE_TYPE_YOGA,
+        ExerciseSessionRecord.EXERCISE_TYPE_PILATES,
+        ExerciseSessionRecord.EXERCISE_TYPE_STRETCHING -> HcExerciseCategory.LIGHT_RECOVERY
+        ExerciseSessionRecord.EXERCISE_TYPE_BIKING,
+        ExerciseSessionRecord.EXERCISE_TYPE_BIKING_STATIONARY,
+        ExerciseSessionRecord.EXERCISE_TYPE_ELLIPTICAL,
+        ExerciseSessionRecord.EXERCISE_TYPE_HIKING,
+        ExerciseSessionRecord.EXERCISE_TYPE_ROWING,
+        ExerciseSessionRecord.EXERCISE_TYPE_ROWING_MACHINE,
+        ExerciseSessionRecord.EXERCISE_TYPE_RUNNING,
+        ExerciseSessionRecord.EXERCISE_TYPE_RUNNING_TREADMILL,
+        ExerciseSessionRecord.EXERCISE_TYPE_STAIR_CLIMBING,
+        ExerciseSessionRecord.EXERCISE_TYPE_STAIR_CLIMBING_MACHINE,
+        ExerciseSessionRecord.EXERCISE_TYPE_SWIMMING_OPEN_WATER,
+        ExerciseSessionRecord.EXERCISE_TYPE_SWIMMING_POOL -> HcExerciseCategory.ENDURANCE_CARDIO
+        else -> HcExerciseCategory.OTHER
+    }
+
     private fun toHcMealType(mealType: String): Int = when (mealType.lowercase()) {
         "breakfast" -> MealType.MEAL_TYPE_BREAKFAST
         "lunch" -> MealType.MEAL_TYPE_LUNCH
@@ -326,6 +428,12 @@ class HealthConnectManager(private val appContext: Context) {
 
     companion object {
         const val PROVIDER_PACKAGE = "com.google.android.apps.healthdata"
+
+        private val AWAKE_SLEEP_STAGES: Set<Int> = setOf(
+            SleepSessionRecord.STAGE_TYPE_AWAKE,
+            SleepSessionRecord.STAGE_TYPE_AWAKE_IN_BED,
+            SleepSessionRecord.STAGE_TYPE_OUT_OF_BED,
+        )
 
         val PERM_READ_WEIGHT = HealthPermission.getReadPermission(WeightRecord::class)
         val PERM_READ_EXERCISE = HealthPermission.getReadPermission(ExerciseSessionRecord::class)

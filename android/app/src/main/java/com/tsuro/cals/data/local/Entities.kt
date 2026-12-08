@@ -89,6 +89,7 @@ data class DailyCheckinEntity(
     val isTrainingDayOverride: Boolean? = null,
     // Local-only Health Connect telemetry (never persisted to Supabase)
     val exerciseMinutes: Int = 0,
+    val workoutsJson: String = "[]",
     val restingHrBpm: Int? = null,
     val hrvMs: Double? = null,
     val updatedAtEpochMs: Long = 0L,

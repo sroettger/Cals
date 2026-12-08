@@ -115,6 +115,23 @@ fun CoachAdvisorSheet(
                 style = MaterialTheme.typography.bodySmall,
                 color = CalsMuted,
             )
+            val load = deckState.trainingLoad
+            if (load.sessions.isNotEmpty() || load.tendonSynthesisActive) {
+                val workoutLabel = buildList {
+                    if (load.sessions.isNotEmpty()) {
+                        add(load.sessions.joinToString(" + ") { if (it.isFromWeights) "Weights · ${it.title}" else it.title })
+                    }
+                    if (load.postWorkoutSession != null) add("post-workout recovery")
+                    if (load.tendonSynthesisActive && !load.vitaminCCoveredForTendons) add("tendon Vit C cue")
+                }.joinToString(" · ")
+                if (workoutLabel.isNotEmpty()) {
+                    Text(
+                        text = "Training context: $workoutLabel",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = CalsMint,
+                    )
+                }
+            }
 
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(

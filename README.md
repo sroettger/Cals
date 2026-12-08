@@ -39,7 +39,8 @@ Deletes of meals/favorites are soft (`deleted_at`). There are intentionally no `
   "meal_type": "breakfast|lunch|dinner|snack", "local_time": "2026-12-06T12:30:00",
   "context": { "physique_mode": "cut|maintain|lean_gain", "training_goals": [], "is_training_day": true,
                "is_deload_week": false, "remaining": { "kcal": 0, "protein_g": 0, "carbs_g": 0, "fat_g": 0, "fiber_g": 0 },
-               "custom_goals": [] },
+               "custom_goals": [], "today_workouts": [], "post_workout_recovery_needed": false,
+               "tendon_recovery_focus": false, "recovery_biometrics": null },
   "catalog_keys": ["salmon_atlantic", "..."] }
 ```
 
