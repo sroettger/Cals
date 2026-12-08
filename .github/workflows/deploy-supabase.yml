@@ -58,8 +58,10 @@ jobs:
 
       - uses: supabase/setup-cli@v1
         if: steps.sb.outputs.configured == 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         with:
-          version: latest
+          version: 3.5.0
 
       - name: Deploy all Supabase Edge Functions
         if: steps.sb.outputs.configured == 'true'
