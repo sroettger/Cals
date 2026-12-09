@@ -110,4 +110,30 @@ class SyncAndClientTest {
         assertTrue(okDel.isSuccess)
         assertNull("Session must be cleared after server deletion succeeds", store.session.value)
     }
+
+    @Test
+    fun healthConnectWeightLookbackFallsBackFrom89dTo29dOn30DaySecurityException() = runTest {
+        val attemptedWindows = mutableListOf<Long>()
+        val (usedDays, result) = com.tsuro.cals.health.HealthConnectManager.runWithLookbackFallback { days ->
+            attemptedWindows += days
+            if (days > 30L) {
+                throw SecurityException("Read time cannot be >30 days prior to permission grant without READ_HEALTH_DATA_HISTORY")
+            }
+            listOf(74.2, 74.0)
+        }
+        assertTrue(result.isSuccess)
+        assertEquals(29L, usedDays)
+        assertEquals(listOf(89L, 29L), attemptedWindows)
+        assertEquals(listOf(74.2, 74.0), result.getOrThrow())
+    }
+
+    @Test
+    fun healthConnectFriendlySourceLabelsRecognizeMajorSmartScales() {
+        assertEquals("Withings", com.tsuro.cals.health.HealthConnectManager.friendlySourceLabel("com.withings.wiscale2"))
+        assertEquals("Garmin Connect", com.tsuro.cals.health.HealthConnectManager.friendlySourceLabel("com.garmin.android.apps.connectmobile"))
+        assertEquals("Fitbit", com.tsuro.cals.health.HealthConnectManager.friendlySourceLabel("com.fitbit.FitbitMobile"))
+        assertEquals("Renpho", com.tsuro.cals.health.HealthConnectManager.friendlySourceLabel("com.renpho.health"))
+        assertEquals("Customscale", com.tsuro.cals.health.HealthConnectManager.friendlySourceLabel("io.vendor.customscale"))
+        assertNull(com.tsuro.cals.health.HealthConnectManager.friendlySourceLabel(null))
+    }
 }

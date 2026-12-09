@@ -83,10 +83,13 @@ fun PlanAndSettingsSheet(
     hcConnected: Boolean,
     hcAvailability: HealthConnectAvailability,
     onRequestHealthConnect: () -> Unit,
+    onOpenHealthConnectSettings: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
     val deleteBusy by viewModel.deleteBusy.collectAsState()
+    val syncing by viewModel.syncing.collectAsState()
+    val weightSync by viewModel.weightSyncStatus.collectAsState()
     val profile = deckState.profile
 
     var sex by remember(profile) { mutableStateOf(profile?.sex ?: "male") }
@@ -119,8 +122,8 @@ fun PlanAndSettingsSheet(
         title = "Plan, Goals & Settings",
         onClose = onDismiss,
         bottomBar = {
-            androidx.compose.material3.HorizontalDivider(color = CalsBorder)
-            androidx.compose.material3.Surface(color = CalsSurface, modifier = Modifier.fillMaxWidth()) {
+            HorizontalDivider(color = CalsBorder)
+            Surface(color = CalsSurface, modifier = Modifier.fillMaxWidth()) {
                 Button(
                     onClick = {
                         val customList = customGoalsText.lines().map { it.trim() }.filter { it.isNotEmpty() }
@@ -156,7 +159,7 @@ fun PlanAndSettingsSheet(
                 .padding(horizontal = 20.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            // Adaptive TDEE Telemetry Card
+            // Adaptive TDEE Telemetry & Smart-Scale Sync Card
             val hcWeightGranted by viewModel.hcWeightGranted.collectAsState()
             val t = deckState.targets
             Card(
@@ -167,7 +170,7 @@ fun PlanAndSettingsSheet(
             ) {
                 Column(
                     modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -181,25 +184,72 @@ fun PlanAndSettingsSheet(
                         style = MaterialTheme.typography.bodySmall,
                         color = CalsMuted,
                     )
+                    val hcLatestKg = weightSync.latestWeightKg
                     val scaleStatusText = when {
-                        deckState.latestScaleWeightKg != null -> {
-                            val whenLabel = if (deckState.latestScaleWeightDate == deckState.selectedDate) {
+                        hcLatestKg != null -> {
+                            val src = weightSync.latestSourceLabel?.let { " via $it" }.orEmpty()
+                            val whenHc = if (weightSync.latestWeightDate == deckState.selectedDate) {
                                 "today"
                             } else {
-                                deckState.latestScaleWeightDate?.toString() ?: "recent"
+                                weightSync.latestWeightDate?.toString() ?: "recent"
                             }
-                            val hcNote = if (hcWeightGranted) "Health Connect weight sync active" else "manual entry"
-                            "Latest scale weight: ${deckState.latestScaleWeightKg} kg ($whenLabel · $hcNote)"
+                            "Health Connect scale: $hcLatestKg kg$src ($whenHc · ${weightSync.recordsCount} weigh-in${if (weightSync.recordsCount == 1) "" else "s"} synced)"
                         }
-                        hcWeightGranted -> "Health Connect weight sync active (no scale weigh-ins recorded in last 90 days yet)"
-                        hcConnected -> "Grant Weight read permission in Health Connect below to auto-sync your smart scale"
-                        else -> "Connect Health Connect below to auto-import smart-scale weight"
+                        hcWeightGranted && !weightSync.errorMessage.isNullOrBlank() ->
+                            "Health Connect weight read error: ${weightSync.errorMessage}"
+                        hcWeightGranted -> {
+                            val win = weightSync.lookbackDaysUsed.takeIf { it > 0L } ?: 29L
+                            val fallbackManual = deckState.latestScaleWeightKg?.let { " Currently using manual $it kg." }.orEmpty()
+                            "Health Connect Weight permission granted, but 0 weigh-ins found in Health Connect (last ${win}d). Make sure your smart-scale app (Withings, Garmin, Fitbit, Renpho, Samsung Health, etc.) has Weight write enabled in Health Connect.$fallbackManual"
+                        }
+                        hcConnected ->
+                            "Weight read permission is off in Health Connect. Tap Grant Weight Access below to sync your smart scale."
+                        else ->
+                            "Connect Health Connect below to auto-import smart-scale weight."
                     }
                     Text(
                         text = scaleStatusText,
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (deckState.latestScaleWeightKg != null || hcWeightGranted) CalsMint else CalsMuted,
+                        color = if (hcLatestKg != null) CalsMint else CalsMuted,
                     )
+
+                    if (hcLatestKg != null &&
+                        deckState.latestScaleWeightKg != null &&
+                        kotlin.math.abs(deckState.latestScaleWeightKg - hcLatestKg) >= 0.1
+                    ) {
+                        OutlinedButton(
+                            onClick = { viewModel.syncScaleNow(clearManualOverrides = true) },
+                            enabled = !syncing,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Use Health Connect scale ($hcLatestKg kg) instead of manual ${deckState.latestScaleWeightKg} kg")
+                        }
+                    }
+
+                    if (hcAvailability != HealthConnectAvailability.NOT_SUPPORTED) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (hcWeightGranted) {
+                                OutlinedButton(
+                                    onClick = { viewModel.syncScaleNow() },
+                                    enabled = !syncing,
+                                ) {
+                                    Text(if (syncing) "Syncing…" else "Sync Scale Now")
+                                }
+                            } else {
+                                OutlinedButton(onClick = onRequestHealthConnect) {
+                                    Text("Grant Weight Access")
+                                }
+                            }
+                            TextButton(onClick = onOpenHealthConnectSettings) {
+                                Text("Open Health Connect")
+                            }
+                        }
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -208,7 +258,7 @@ fun PlanAndSettingsSheet(
                         OutlinedTextField(
                             value = manualWeightText,
                             onValueChange = { manualWeightText = it.filter { c -> c.isDigit() || c == '.' }.take(5) },
-                            label = { Text("Scale weight (${deckState.selectedDate}) kg") },
+                            label = { Text("Manual weight (${deckState.selectedDate}) kg") },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             modifier = Modifier.weight(1f),
@@ -402,18 +452,26 @@ fun PlanAndSettingsSheet(
                             Text("Android Health Connect", fontWeight = FontWeight.Medium)
                             Text(
                                 text = when {
-                                    hcConnected -> "Connected (two-way biometrics & nutrition)"
+                                    hcConnected && hcWeightGranted -> "Connected · Weight, workouts & nutrition active"
+                                    hcConnected -> "Connected · Weight read permission off"
                                     hcAvailability == HealthConnectAvailability.UPDATE_REQUIRED -> "Health Connect update required"
                                     hcAvailability == HealthConnectAvailability.NOT_SUPPORTED -> "Not supported on this device"
                                     else -> "Not connected"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
-                                color = if (hcConnected) CalsMint else CalsMuted,
+                                color = if (hcConnected && hcWeightGranted) CalsMint else CalsMuted,
                             )
                         }
                         if (hcAvailability != HealthConnectAvailability.NOT_SUPPORTED) {
-                            OutlinedButton(onClick = onRequestHealthConnect) {
-                                Text(if (hcConnected) "Permissions" else "Connect")
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                OutlinedButton(onClick = onRequestHealthConnect) {
+                                    Text(if (hcConnected) "Permissions" else "Connect")
+                                }
+                                if (hcConnected) {
+                                    TextButton(onClick = onOpenHealthConnectSettings) {
+                                        Text("Open HC")
+                                    }
+                                }
                             }
                         }
                     }

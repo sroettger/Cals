@@ -108,6 +108,7 @@ fun DeckScreen(
     hcConnected: Boolean,
     hcAvailability: HealthConnectAvailability,
     onRequestHealthConnect: () -> Unit,
+    onOpenHealthConnectSettings: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val syncing by viewModel.syncing.collectAsState()
@@ -342,6 +343,7 @@ fun DeckScreen(
                 hcConnected = hcConnected,
                 hcAvailability = hcAvailability,
                 onRequestHealthConnect = onRequestHealthConnect,
+                onOpenHealthConnectSettings = onOpenHealthConnectSettings,
                 onDismiss = { activeSheet = ActiveSheet.NONE },
             )
             ActiveSheet.NONE -> Unit
@@ -484,6 +486,15 @@ private fun MacroBudgetCard(
                         color = CalsMuted,
                     )
                 }
+                val scaleKg = deckState.latestScaleWeightKg
+                val weightBadgeText = when {
+                    scaleKg != null && kotlin.math.abs(scaleKg - t.trendWeightKg) >= 0.1 ->
+                        "$scaleKg kg · ${t.trendWeightKg} trend"
+                    scaleKg != null ->
+                        "$scaleKg kg scale"
+                    else ->
+                        "${t.trendWeightKg} kg est."
+                }
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = CalsElevated,
@@ -491,9 +502,9 @@ private fun MacroBudgetCard(
                     modifier = Modifier.clickable(onClick = onOpenWeightSettings),
                 ) {
                     Text(
-                        text = "${t.trendWeightKg} kg trend",
+                        text = weightBadgeText,
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (deckState.latestScaleWeightKg != null) CalsMint else CalsMuted,
+                        color = if (scaleKg != null) CalsMint else CalsMuted,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                     )
                 }

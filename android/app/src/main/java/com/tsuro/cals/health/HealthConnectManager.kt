@@ -36,11 +36,30 @@ import java.time.LocalDate
 import java.time.ZoneId
 import kotlin.math.roundToInt
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
 enum class HealthConnectAvailability {
     AVAILABLE,
     UPDATE_REQUIRED,
     NOT_SUPPORTED,
 }
+
+data class WeightSyncStatus(
+    val availability: HealthConnectAvailability = HealthConnectAvailability.NOT_SUPPORTED,
+    val anyPermissionGranted: Boolean = false,
+    val weightReadGranted: Boolean = false,
+    val recordsCount: Int = 0,
+    val lookbackDaysUsed: Long = 0L,
+    val latestWeightKg: Double? = null,
+    val latestWeightEpochMs: Long? = null,
+    val latestWeightDate: LocalDate? = null,
+    val latestSourcePackage: String? = null,
+    val latestSourceLabel: String? = null,
+    val lastSyncedAtEpochMs: Long? = null,
+    val errorMessage: String? = null,
+)
 
 data class DailyHealthSnapshot(
     val date: LocalDate,
@@ -64,6 +83,9 @@ data class DailyHealthSnapshot(
 class HealthConnectManager(private val appContext: Context) {
     private val json = Json { ignoreUnknownKeys = true }
 
+    private val _weightSyncStatus = MutableStateFlow(WeightSyncStatus())
+    val weightSyncStatus: StateFlow<WeightSyncStatus> = _weightSyncStatus.asStateFlow()
+
     fun availability(): HealthConnectAvailability {
         val status = runCatching {
             HealthConnectClient.getSdkStatus(appContext, PROVIDER_PACKAGE)
@@ -86,6 +108,21 @@ class HealthConnectManager(private val appContext: Context) {
         }
     }
 
+    /**
+     * Ordered fallback intents to open Cals' permission page (Android 14+) or Health Connect Settings directly
+     * when Android's 2-strike quota suppresses the in-app permission prompt or the user wants to check connected scale apps.
+     */
+    fun managePermissionsIntents(): List<Intent> {
+        if (availability() == HealthConnectAvailability.UPDATE_REQUIRED) {
+            return listOf(installOrOpenIntent())
+        }
+        val perApp = Intent(ACTION_MANAGE_HEALTH_PERMISSIONS).apply {
+            putExtra(Intent.EXTRA_PACKAGE_NAME, appContext.packageName)
+        }
+        val general = Intent(HealthConnectClient.ACTION_HEALTH_CONNECT_SETTINGS)
+        return listOf(perApp, general, installOrOpenIntent())
+    }
+
     fun permissionContract(): ActivityResultContract<Set<String>, Set<String>> =
         PermissionController.createRequestPermissionResultContract()
 
@@ -104,29 +141,116 @@ class HealthConnectManager(private val appContext: Context) {
 
     suspend fun hasWeightReadPermission(): Boolean = PERM_READ_WEIGHT in grantedPermissions()
 
+    private fun resolveSourceLabel(packageName: String?): String? {
+        val pkg = packageName?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        KNOWN_SCALE_PACKAGES[pkg]?.let { return it }
+        val pmLabel = runCatching {
+            val info = appContext.packageManager.getApplicationInfo(pkg, 0)
+            appContext.packageManager.getApplicationLabel(info).toString().trim()
+        }.getOrNull()?.takeIf { it.isNotEmpty() }
+        if (pmLabel != null) return pmLabel
+        return friendlySourceLabel(pkg)
+    }
+
     suspend fun readRecentDays(daysBack: Long = 28L): Map<LocalDate, DailyHealthSnapshot> {
-        val client = clientOrNull() ?: return emptyMap()
+        val avail = availability()
+        val nowMs = System.currentTimeMillis()
+        val client = clientOrNull()
+        if (client == null) {
+            _weightSyncStatus.value = WeightSyncStatus(
+                availability = avail,
+                lastSyncedAtEpochMs = nowMs,
+            )
+            return emptyMap()
+        }
         val granted = runCatching { client.permissionController.getGrantedPermissions() }.getOrDefault(emptySet())
-        if (granted.isEmpty()) return emptyMap()
+        val hasWeightPerm = PERM_READ_WEIGHT in granted
+        if (granted.isEmpty()) {
+            _weightSyncStatus.value = WeightSyncStatus(
+                availability = avail,
+                anyPermissionGranted = false,
+                weightReadGranted = false,
+                lastSyncedAtEpochMs = nowMs,
+            )
+            return emptyMap()
+        }
 
         val zone = ZoneId.systemDefault()
-        val today = LocalDate.now(zone)
-        val startDate = today.minusDays(daysBack - 1)
-        val startInstant = startDate.atStartOfDay(zone).toInstant()
-        val weightStartInstant = today.minusDays(maxOf(daysBack, 90L) - 1).atStartOfDay(zone).toInstant()
-        val endInstant = Instant.now()
+        val nowInstant = Instant.now()
+        // +5 min buffer so newly synced Bluetooth scale / wearable records with minor clock skew are never missed
+        val endInstant = nowInstant.plusSeconds(300)
+        // Strictly < 30 * 24h from nowInstant so Health Connect never rejects reads without READ_HEALTH_DATA_HISTORY
+        val safeDays = daysBack.coerceIn(1L, 29L)
+        val startInstant = nowInstant.minus(Duration.ofDays(safeDays))
         val filter = TimeRangeFilter.between(startInstant, endInstant)
-        val weightFilter = TimeRangeFilter.between(weightStartInstant, endInstant)
 
         val weightByDay = HashMap<LocalDate, Double>()
-        if (PERM_READ_WEIGHT in granted) {
-            runCatching {
-                val res = client.readRecords(ReadRecordsRequest(WeightRecord::class, timeRangeFilter = weightFilter))
-                for (r in res.records.sortedBy { it.time }) {
+        if (hasWeightPerm) {
+            // Try 89d first (succeeds once permissions have been held >=60d), then immediately fall back to 29d
+            // (<30d Health Connect default window prior to first permission grant), then shorter windows if needed.
+            val (usedDays, weightResult) = runWithLookbackFallback(WEIGHT_LOOKBACK_CANDIDATES) { lookbackDays ->
+                val wStart = nowInstant.minus(Duration.ofDays(lookbackDays))
+                val wFilter = TimeRangeFilter.between(wStart, endInstant)
+                val collected = ArrayList<WeightRecord>()
+                var token: String? = null
+                var pages = 0
+                do {
+                    val res = client.readRecords(
+                        ReadRecordsRequest(
+                            recordType = WeightRecord::class,
+                            timeRangeFilter = wFilter,
+                            ascendingOrder = false,
+                            pageToken = token,
+                        )
+                    )
+                    collected.addAll(res.records)
+                    token = res.pageToken
+                    pages += 1
+                } while (!token.isNullOrEmpty() && pages < 5)
+                collected
+            }
+
+            weightResult.onSuccess { rawRecords ->
+                val validSorted = rawRecords
+                    .filter { it.weight.inKilograms in 25.0..350.0 }
+                    .sortedBy { it.time }
+                for (r in validSorted) {
                     val d = r.time.atZone(zone).toLocalDate()
                     weightByDay[d] = Math.round(r.weight.inKilograms * 10.0) / 10.0
                 }
+                val latest = validSorted.lastOrNull()
+                val latestPkg = latest?.metadata?.dataOrigin?.packageName
+                _weightSyncStatus.value = WeightSyncStatus(
+                    availability = avail,
+                    anyPermissionGranted = true,
+                    weightReadGranted = true,
+                    recordsCount = validSorted.size,
+                    lookbackDaysUsed = usedDays,
+                    latestWeightKg = latest?.let { Math.round(it.weight.inKilograms * 10.0) / 10.0 },
+                    latestWeightEpochMs = latest?.time?.toEpochMilli(),
+                    latestWeightDate = latest?.time?.atZone(zone)?.toLocalDate(),
+                    latestSourcePackage = latestPkg,
+                    latestSourceLabel = resolveSourceLabel(latestPkg),
+                    lastSyncedAtEpochMs = nowMs,
+                    errorMessage = null,
+                )
+            }.onFailure { err ->
+                _weightSyncStatus.value = WeightSyncStatus(
+                    availability = avail,
+                    anyPermissionGranted = true,
+                    weightReadGranted = true,
+                    lookbackDaysUsed = usedDays,
+                    lastSyncedAtEpochMs = nowMs,
+                    errorMessage = err.message ?: err::class.java.simpleName,
+                )
             }
+        } else {
+            _weightSyncStatus.value = WeightSyncStatus(
+                availability = avail,
+                anyPermissionGranted = true,
+                weightReadGranted = false,
+                lastSyncedAtEpochMs = nowMs,
+            )
         }
 
         val stepsByDay = HashMap<LocalDate, Long>()
@@ -432,6 +556,65 @@ class HealthConnectManager(private val appContext: Context) {
 
     companion object {
         const val PROVIDER_PACKAGE = "com.google.android.apps.healthdata"
+        const val ACTION_MANAGE_HEALTH_PERMISSIONS = "android.health.connect.action.MANAGE_HEALTH_PERMISSIONS"
+
+        /**
+         * Without `READ_HEALTH_DATA_HISTORY`, Android Health Connect rejects read windows starting more than
+         * 30 days prior to when permission was first granted. Try 89d first (works once permissions have been
+         * held >=60d), then immediately fall back to 29d (<30 * 24h from now) and shorter windows if needed.
+         */
+        val WEIGHT_LOOKBACK_CANDIDATES: List<Long> = listOf(89L, 29L, 14L, 7L, 2L)
+
+        internal val KNOWN_SCALE_PACKAGES: Map<String, String> = mapOf(
+            "com.withings.wiscale2" to "Withings",
+            "com.garmin.android.apps.connectmobile" to "Garmin Connect",
+            "com.fitbit.FitbitMobile" to "Fitbit",
+            "com.sec.android.app.shealth" to "Samsung Health",
+            "com.google.android.apps.fitness" to "Google Fit",
+            "com.renpho.health" to "Renpho",
+            "com.qingniu.renpho" to "Renpho",
+            "com.eufylife.smarthome" to "EufyLife",
+            "com.oceanwing.smarthome" to "EufyLife",
+            "com.xiaomi.hm.health" to "Zepp",
+            "com.huami.watch.hmwatchmanager" to "Zepp",
+            "com.xiaomi.wearable" to "Mi Fitness",
+            "com.cronometer.android.gold" to "Cronometer",
+            "com.sbs.diet" to "MacroFactor",
+            "com.polar.polarflow" to "Polar Flow",
+            "com.oura.ring" to "Oura",
+            "com.whoop.android" to "WHOOP",
+            "com.qardio.android" to "Qardio",
+            "com.omronhealthcare.omronconnect" to "Omron Connect",
+            "com.google.android.apps.healthdata" to "Health Connect",
+            "com.google.android.healthconnect.controller" to "Health Connect",
+        )
+
+        internal fun friendlySourceLabel(packageName: String?): String? {
+            val pkg = packageName?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            KNOWN_SCALE_PACKAGES[pkg]?.let { return it }
+            val tail = pkg.substringAfterLast('.').replace('_', ' ').trim()
+            return tail.takeIf { it.isNotEmpty() }?.replaceFirstChar { it.uppercase() } ?: pkg
+        }
+
+        internal suspend fun <T> runWithLookbackFallback(
+            candidateDays: List<Long> = WEIGHT_LOOKBACK_CANDIDATES,
+            block: suspend (days: Long) -> T,
+        ): Pair<Long, Result<T>> {
+            val windows = candidateDays.ifEmpty { listOf(29L) }
+            var lastDays = windows.last()
+            var lastError: Throwable? = null
+            for (days in windows) {
+                lastDays = days
+                try {
+                    return days to Result.success(block(days))
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    lastError = t
+                }
+            }
+            return lastDays to Result.failure(lastError ?: IllegalStateException("Health Connect read failed"))
+        }
 
         private val AWAKE_SLEEP_STAGES: Set<Int> = setOf(
             SleepSessionRecord.STAGE_TYPE_AWAKE,

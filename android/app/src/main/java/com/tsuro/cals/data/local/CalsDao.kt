@@ -79,6 +79,9 @@ interface CalsDao {
     @Query("SELECT * FROM daily_checkins WHERE userId = :userId AND dateKey = :dateKey LIMIT 1")
     suspend fun getCheckin(userId: String, dateKey: String): DailyCheckinEntity?
 
+    @Query("SELECT * FROM daily_checkins WHERE userId = :userId AND scaleWeightKg IS NOT NULL ORDER BY dateKey ASC")
+    suspend fun getWeighedCheckins(userId: String): List<DailyCheckinEntity>
+
     @Query("SELECT * FROM daily_checkins WHERE userId = :userId AND dirty = 1")
     suspend fun getDirtyCheckins(userId: String): List<DailyCheckinEntity>
 

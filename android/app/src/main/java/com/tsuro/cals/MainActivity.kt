@@ -69,12 +69,21 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private var hcPermissionLaunchElapsedMs: Long = 0L
+
     private val requestHealthPermissions = registerForActivityResult(
         HealthConnectManager.let {
             androidx.health.connect.client.PermissionController.createRequestPermissionResultContract()
         }
-    ) {
+    ) { granted ->
+        val elapsedMs = android.os.SystemClock.elapsedRealtime() - hcPermissionLaunchElapsedMs
+        val missingAny = !granted.containsAll(HealthConnectManager.ALL_PERMISSIONS)
         viewModel.onHealthPermissionsResult()
+        // Android Health Connect silently suppresses the dialog (<450ms) once its 2-prompt quota is reached;
+        // fall back immediately to Cals' Health Connect system permissions page so the button never feels dead.
+        if (elapsedMs in 1L..450L && missingAny) {
+            openHealthConnectSettings()
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -137,6 +146,7 @@ class MainActivity : ComponentActivity() {
                                     hcConnected = hcConnected,
                                     hcAvailability = viewModel.healthAvailability(),
                                     onRequestHealthConnect = ::launchHealthConnectFlow,
+                                    onOpenHealthConnectSettings = ::openHealthConnectSettings,
                                 )
                             }
                         }
@@ -186,12 +196,24 @@ class MainActivity : ComponentActivity() {
         val hc = (application as CalsApp).container.healthConnect
         when (hc.availability()) {
             HealthConnectAvailability.AVAILABLE -> {
-                runCatching { requestHealthPermissions.launch(HealthConnectManager.ALL_PERMISSIONS) }
+                hcPermissionLaunchElapsedMs = android.os.SystemClock.elapsedRealtime()
+                runCatching {
+                    requestHealthPermissions.launch(HealthConnectManager.ALL_PERMISSIONS)
+                }.onFailure {
+                    openHealthConnectSettings()
+                }
             }
             HealthConnectAvailability.UPDATE_REQUIRED -> {
                 runCatching { startActivity(hc.installOrOpenIntent()) }
             }
             HealthConnectAvailability.NOT_SUPPORTED -> Unit
+        }
+    }
+
+    private fun openHealthConnectSettings() {
+        val hc = (application as CalsApp).container.healthConnect
+        for (intent in hc.managePermissionsIntents()) {
+            if (runCatching { startActivity(intent) }.isSuccess) return
         }
     }
 

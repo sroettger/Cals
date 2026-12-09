@@ -380,7 +380,7 @@ class CalsRepository(
 
     // ---- Health Connect Pull -------------------------------------------------------------------
 
-    suspend fun syncHealthConnect(): Boolean {
+    suspend fun syncHealthConnect(clearManualOverrides: Boolean = false): Boolean {
         val uid = sessionStore.session.value?.userId ?: return false
         val hc = healthConnect ?: return false
         val snapshots = hc.readRecentDays(daysBack = 28L)
@@ -390,10 +390,38 @@ class CalsRepository(
         var anyCloudDiff = false
         val toWrite = ArrayList<DailyCheckinEntity>()
 
+        val hcWeightsByDateKey = snapshots.entries
+            .mapNotNull { (d, snap) -> snap.scaleWeightKg?.let { d.toString() to it } }
+            .toMap()
+
+        // If Health Connect has real scale weigh-ins, remove any synthetic onboarding startWeightKg placeholder
+        // sitting on a non-HC date (or clear newer manual overrides when explicitly requested by user).
+        val clearedDates = HashSet<String>()
+        if (hcWeightsByDateKey.isNotEmpty()) {
+            val profile = dao.getProfile(uid)
+            val existingWeighed = dao.getWeighedCheckins(uid)
+            val hcValues = hcWeightsByDateKey.values
+            val latestHcDateKey = hcWeightsByDateKey.keys.maxOrNull().orEmpty()
+            for (ck in existingWeighed) {
+                if (ck.dateKey in hcWeightsByDateKey) continue
+                val isSyntheticOnboardingPlaceholder = profile != null &&
+                    approxEq(ck.scaleWeightKg, profile.startWeightKg) &&
+                    hcValues.none { approxEq(it, profile.startWeightKg) }
+                val isOverridingNewerManual = clearManualOverrides && ck.dateKey > latestHcDateKey
+                if (isSyntheticOnboardingPlaceholder || isOverridingNewerManual) {
+                    clearedDates += ck.dateKey
+                }
+            }
+        }
+
         for ((date, snap) in snapshots) {
             val key = date.toString()
             val cur = dao.getCheckin(uid, key)
-            val newWeight = snap.scaleWeightKg ?: cur?.scaleWeightKg
+            val newWeight = when {
+                snap.scaleWeightKg != null -> snap.scaleWeightKg
+                key in clearedDates -> null
+                else -> cur?.scaleWeightKg
+            }
             val newSteps = snap.steps ?: cur?.steps
             val newActive = snap.activeKcal ?: cur?.activeKcal
             val newSleep = snap.sleepHours ?: cur?.sleepHours
@@ -427,6 +455,21 @@ class CalsRepository(
                 dirty = (cur?.dirty == true) || cloudChanged,
                 mutationSeq = if (cloudChanged) nextSeq() else (cur?.mutationSeq ?: 0L),
             )
+        }
+
+        // Also clear any clearedDates that didn't have a snapshot entry today
+        for (dateKey in clearedDates) {
+            if (toWrite.any { it.dateKey == dateKey }) continue
+            val cur = dao.getCheckin(uid, dateKey) ?: continue
+            if (cur.scaleWeightKg != null) {
+                anyCloudDiff = true
+                toWrite += cur.copy(
+                    scaleWeightKg = null,
+                    updatedAtEpochMs = now,
+                    dirty = true,
+                    mutationSeq = nextSeq(),
+                )
+            }
         }
 
         if (toWrite.isNotEmpty()) {
@@ -810,11 +853,11 @@ class CalsRepository(
         DailyCheckinEntity(
             userId = dto.userId,
             dateKey = dto.dateKey,
-            hydrationStatus = dto.hydrationStatus,
-            scaleWeightKg = dto.scaleWeightKg,
-            activeKcal = dto.activeKcal,
-            steps = dto.steps,
-            sleepHours = dto.sleepHours,
+            hydrationStatus = dto.hydrationStatus ?: existingLocal?.hydrationStatus,
+            scaleWeightKg = dto.scaleWeightKg ?: existingLocal?.scaleWeightKg,
+            activeKcal = dto.activeKcal ?: existingLocal?.activeKcal,
+            steps = dto.steps ?: existingLocal?.steps,
+            sleepHours = dto.sleepHours ?: existingLocal?.sleepHours,
             isTrainingDayOverride = dto.isTrainingDayOverride,
             exerciseMinutes = existingLocal?.exerciseMinutes ?: 0,
             workoutsJson = existingLocal?.workoutsJson ?: "[]",

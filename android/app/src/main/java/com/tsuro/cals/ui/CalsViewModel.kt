@@ -132,6 +132,9 @@ class CalsViewModel(application: Application) : AndroidViewModel(application) {
     private val _hcWeightGranted = MutableStateFlow(false)
     val hcWeightGranted: StateFlow<Boolean> = _hcWeightGranted.asStateFlow()
 
+    val weightSyncStatus: StateFlow<com.tsuro.cals.health.WeightSyncStatus> =
+        container.healthConnect.weightSyncStatus
+
     private val _selectedDate = MutableStateFlow(LocalDate.now())
     val selectedDate: StateFlow<LocalDate> = _selectedDate.asStateFlow()
 
@@ -384,6 +387,36 @@ class CalsViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** Explicit 1-tap scale sync with clear user-facing diagnostics. */
+    fun syncScaleNow(clearManualOverrides: Boolean = false) {
+        if (session.value == null) return
+        viewModelScope.launch {
+            _syncing.value = true
+            try {
+                _hcConnected.value = container.healthConnect.hasAnyPermission()
+                _hcWeightGranted.value = container.healthConnect.hasWeightReadPermission()
+                if (!_hcWeightGranted.value) {
+                    _snackbarMessage.value = "Grant Weight read permission in Health Connect first"
+                    return@launch
+                }
+                repo.syncHealthConnect(clearManualOverrides = clearManualOverrides)
+                repo.syncWithCloud()
+                val st = container.healthConnect.weightSyncStatus.value
+                _snackbarMessage.value = when {
+                    st.latestWeightKg != null -> {
+                        val src = st.latestSourceLabel?.let { " via $it" }.orEmpty()
+                        val datePart = st.latestWeightDate?.let { " ($it)" }.orEmpty()
+                        "Synced ${st.latestWeightKg} kg$src$datePart · ${st.recordsCount} weigh-in${if (st.recordsCount == 1) "" else "s"}"
+                    }
+                    !st.errorMessage.isNullOrBlank() -> "Health Connect weight read error: ${st.errorMessage}"
+                    else -> "0 weigh-ins found in Health Connect (last ${st.lookbackDaysUsed}d) — check your scale app in Health Connect"
+                }
+            } finally {
+                _syncing.value = false
+            }
+        }
+    }
+
     fun healthAvailability(): HealthConnectAvailability = container.healthConnect.availability()
 
     fun consumeSnackbar() {
@@ -502,7 +535,9 @@ class CalsViewModel(application: Application) : AndroidViewModel(application) {
                     onboardingCompleted = true,
                 )
             }
-            repo.setManualWeight(LocalDate.now(), weightKg)
+            if (container.healthConnect.weightSyncStatus.value.latestWeightKg == null) {
+                repo.setManualWeight(LocalDate.now(), weightKg)
+            }
         }
     }
 
