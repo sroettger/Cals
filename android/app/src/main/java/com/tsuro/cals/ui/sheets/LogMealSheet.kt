@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -61,13 +63,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import com.tsuro.cals.data.local.FavoriteMealEntity
 import com.tsuro.cals.domain.CatalogFood
 import com.tsuro.cals.domain.ChipOption
@@ -156,6 +161,8 @@ fun LogMealSheet(
                     CaptureInputStep(
                         viewModel = viewModel,
                         analyzing = state.analyzing,
+                        stagingPhotosBusy = state.stagingPhotosBusy,
+                        stagedPhotos = state.stagedPhotos,
                         error = state.error,
                         favorites = favorites,
                         onForceCancel = {
@@ -177,7 +184,8 @@ fun LogMealSheet(
                 totals = state.liveTotals,
                 refining = state.refining,
                 refineError = state.error,
-                hasPhotoInMemory = state.pendingUploadJpegBase64 != null,
+                inMemoryPhotoCount = state.pendingUploadJpegsBase64.size,
+                previewThumbs = state.pendingThumbBytesList,
                 isEditingMeal = state.editingMealId != null,
                 isEditingFavoriteTemplate = state.editingFavoriteTemplateId != null,
                 hasMatchingFavorite = hasMatchingFav,
@@ -242,6 +250,8 @@ private fun TopHeaderBar(
 private fun CaptureInputStep(
     viewModel: CalsViewModel,
     analyzing: Boolean,
+    stagingPhotosBusy: Boolean,
+    stagedPhotos: List<com.tsuro.cals.ui.components.StagedPhoto>,
     error: String?,
     favorites: List<FavoriteMealEntity>,
     onForceCancel: () -> Unit,
@@ -298,7 +308,14 @@ private fun CaptureInputStep(
                 ) {
                     CircularProgressIndicator(modifier = Modifier.size(26.dp), strokeWidth = 2.5.dp)
                     Column {
-                        Text("Analyzing ingredients & portions…", fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = if (stagedPhotos.size > 1) {
+                                "Analyzing ${stagedPhotos.size} photos together…"
+                            } else {
+                                "Analyzing ingredients & portions…"
+                            },
+                            fontWeight = FontWeight.SemiBold,
+                        )
                         Text(
                             "Mapping foods to USDA micronutrient catalog",
                             style = MaterialTheme.typography.bodySmall,
@@ -318,15 +335,32 @@ private fun CaptureInputStep(
         "photo", "label" -> {
             InAppCameraCapture(
                 promptHint = if (inputTab == "photo") {
-                    "Frame plate + utensils for portion scale"
+                    "Frame plate + utensils · combine up to 5 photos"
                 } else {
-                    "Frame nutrition facts panel clearly"
+                    "Frame front of pack + nutrition facts (up to 5 photos)"
                 },
-                onCapturedFile = { file ->
+                stagedPhotos = stagedPhotos,
+                processingPhotos = stagingPhotosBusy,
+                analyzeButtonLabel = { count ->
+                    if (count == 1) "Analyze 1 Photo" else "Analyze $count Photos Together"
+                },
+                onInstantCaptureFile = { file ->
                     viewModel.analyzeCapturedFile(file, inputTab, extraNote)
                 },
-                onPickedUri = { uri ->
-                    viewModel.analyzePickedUri(uri, inputTab, extraNote)
+                onStageCapturedFile = { file ->
+                    viewModel.stageMealCapturedFile(file)
+                },
+                onStagePickedUris = { uris ->
+                    viewModel.stageMealPickedUris(uris)
+                },
+                onRemoveStagedPhoto = { id ->
+                    viewModel.removeMealStagedPhoto(id)
+                },
+                onClearStagedPhotos = {
+                    viewModel.clearMealStagedPhotos()
+                },
+                onAnalyzeStagedPhotos = {
+                    viewModel.analyzeStagedMealPhotos(inputTab, extraNote)
                 },
             )
             OutlinedTextField(
@@ -416,7 +450,8 @@ private fun InteractiveReviewScreen(
     totals: NutrientAmounts,
     refining: Boolean,
     refineError: String?,
-    hasPhotoInMemory: Boolean,
+    inMemoryPhotoCount: Int,
+    previewThumbs: List<ByteArray>,
     isEditingMeal: Boolean,
     isEditingFavoriteTemplate: Boolean,
     hasMatchingFavorite: Boolean,
@@ -508,6 +543,36 @@ private fun InteractiveReviewScreen(
                 .padding(horizontal = 20.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            if (previewThumbs.size > 1) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.weight(1f, fill = false),
+                    ) {
+                        itemsIndexed(previewThumbs) { idx, bytes ->
+                            AsyncImage(
+                                model = bytes,
+                                contentDescription = "Analyzed photo ${idx + 1}",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(54.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .border(1.dp, CalsBorder, RoundedCornerShape(10.dp)),
+                            )
+                        }
+                    }
+                    Text(
+                        text = "${previewThumbs.size} photos combined",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = CalsMint,
+                    )
+                }
+            }
+
             if (!draft.coachNote.isNullOrBlank()) {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -556,9 +621,13 @@ private fun InteractiveReviewScreen(
                                 fontWeight = FontWeight.SemiBold,
                             )
                         }
-                        if (hasPhotoInMemory) {
+                        if (inMemoryPhotoCount > 0) {
                             Text(
-                                text = "Re-checks photo",
+                                text = if (inMemoryPhotoCount > 1) {
+                                    "Re-checks $inMemoryPhotoCount photos"
+                                } else {
+                                    "Re-checks photo"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = CalsMint,
                             )

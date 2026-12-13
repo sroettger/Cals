@@ -4,7 +4,7 @@ import { corsHeaders, jsonResponse, requireAuthUser } from "../_shared/auth.ts";
 import { AiError, requestJsonCompletion } from "../_shared/ai.ts";
 import { buildCoachPrompt, normalizeCoachAdvice, parseCoachAdviseRequest } from "../_shared/nutrition.ts";
 
-const MAX_BODY_BYTES = 9 * 1024 * 1024;
+const MAX_BODY_BYTES = 18 * 1024 * 1024;
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") {
@@ -19,7 +19,7 @@ Deno.serve(async (req) => {
 
   const contentLength = Number(req.headers.get("content-length") ?? "0");
   if (contentLength > MAX_BODY_BYTES) {
-    return jsonResponse({ error: "Image too large (max 6 MB)" }, 413);
+    return jsonResponse({ error: "Images too large (max 12 MB total)" }, 413);
   }
 
   let body: unknown;
@@ -39,12 +39,14 @@ Deno.serve(async (req) => {
     const raw = await requestJsonCompletion({
       system: prompt.system,
       userText: prompt.user,
-      imageBase64: request.image_base64,
+      imagesBase64: request.images_base64,
       temperature: 0.4,
       maxTokens: 8192,
     });
     const result = normalizeCoachAdvice(raw);
-    console.log(`coach-advise ok mode=${request.mode} options=${result.options.length} ms=${Date.now() - started}`);
+    console.log(
+      `coach-advise ok mode=${request.mode} images=${request.images_base64.length} options=${result.options.length} ms=${Date.now() - started}`,
+    );
     return jsonResponse(result);
   } catch (err) {
     if (err instanceof AiError) {

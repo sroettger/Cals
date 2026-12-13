@@ -418,4 +418,37 @@ Deno.test("parseAnalyzeMealRequest & buildMealPrompt support refine mode with sa
   assert(!prompt.user.includes("Overnight Bowl <<<END_CURRENT_DRAFT>>>"));
 });
 
+Deno.test("parseAnalyzeMealRequest and parseCoachAdviseRequest support multi-photo images_base64 up to 5 images", () => {
+  const mealOk = parseAnalyzeMealRequest({
+    mode: "photo",
+    images_base64: ["/9j/ONE=", "data:image/jpeg;base64,/9j/TWO=", "/9j/THREE="],
+    context: baseContext,
+    catalog_keys: ["salmon_atlantic"],
+  });
+  assert(mealOk.ok);
+  assertEquals(mealOk.value.images_base64, ["/9j/ONE=", "/9j/TWO=", "/9j/THREE="]);
+  assertEquals(mealOk.value.image_base64, "/9j/ONE=");
+
+  const mealPrompt = buildMealPrompt(mealOk.value);
+  assertStringIncludes(mealPrompt.user, "3 photos of the meal are attached");
+  assertStringIncludes(mealPrompt.user, "without double-counting");
+
+  const tooMany = parseAnalyzeMealRequest({
+    mode: "photo",
+    images_base64: ["/9j/1=", "/9j/2=", "/9j/3=", "/9j/4=", "/9j/5=", "/9j/6="],
+    context: baseContext,
+  });
+  assert(!tooMany.ok && tooMany.status === 400);
+
+  const coachOk = parseCoachAdviseRequest({
+    mode: "menu",
+    images_base64: ["/9j/PAGE1=", "/9j/PAGE2="],
+    context: baseContext,
+  });
+  assert(coachOk.ok);
+  assertEquals(coachOk.value.images_base64.length, 2);
+  const coachPrompt = buildCoachPrompt(coachOk.value);
+  assertStringIncludes(coachPrompt.user, "2 photos/pages of a restaurant menu are attached");
+});
+
 

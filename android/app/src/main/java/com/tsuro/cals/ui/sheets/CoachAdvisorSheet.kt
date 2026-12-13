@@ -133,16 +133,33 @@ fun CoachAdvisorSheet(
                 "fridge", "menu" -> {
                     InAppCameraCapture(
                         promptHint = if (mode == "fridge") {
-                            "Snap open fridge/pantry — never saved on server"
+                            "Snap fridge/pantry shelves (up to 5 photos · never stored)"
                         } else {
-                            "Snap restaurant menu for macro-fitted picks"
+                            "Snap menu pages (up to 5 photos for macro-fitted picks)"
                         },
+                        stagedPhotos = coachState.stagedPhotos,
+                        processingPhotos = coachState.stagingPhotosBusy,
                         enabled = !coachState.loading,
-                        onCapturedFile = { file ->
+                        analyzeButtonLabel = { count ->
+                            if (count == 1) "Scan 1 Photo with Coach" else "Scan $count Photos Together"
+                        },
+                        onInstantCaptureFile = { file ->
                             viewModel.requestCoachFromImageFile(file, mode, photoNote)
                         },
-                        onPickedUri = { uri ->
-                            viewModel.requestCoachFromUri(uri, mode, photoNote)
+                        onStageCapturedFile = { file ->
+                            viewModel.stageCoachCapturedFile(file)
+                        },
+                        onStagePickedUris = { uris ->
+                            viewModel.stageCoachPickedUris(uris)
+                        },
+                        onRemoveStagedPhoto = { id ->
+                            viewModel.removeCoachStagedPhoto(id)
+                        },
+                        onClearStagedPhotos = {
+                            viewModel.clearCoachStagedPhotos()
+                        },
+                        onAnalyzeStagedPhotos = {
+                            viewModel.requestCoachFromStagedPhotos(mode, photoNote)
                         },
                     )
                     OutlinedTextField(

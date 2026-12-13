@@ -136,4 +136,40 @@ class SyncAndClientTest {
         assertEquals("Customscale", com.tsuro.cals.health.HealthConnectManager.friendlySourceLabel("io.vendor.customscale"))
         assertNull(com.tsuro.cals.health.HealthConnectManager.friendlySourceLabel(null))
     }
+
+    @Test
+    fun analyzeMealSerializesMultiplePhotosUnderImagesBase64() = runTest {
+        val initialSession = AuthSession(
+            userId = "11111111-1111-1111-1111-111111111111",
+            email = "athlete@gmail.com",
+            accessToken = "valid-jwt",
+            refreshToken = "refresh-jwt",
+            expiresAtEpochSec = System.currentTimeMillis() / 1000L + 3600L,
+        )
+        val store = SessionStore.inMemory(initialSession)
+        val client = SupabaseClient(store, server.url("/").toString(), "anon-key", OkHttpClient())
+
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"title":"Plate + Shake","meal_type":"lunch","confidence":0.9,"items":[],"chips":[],"drink":{"water_ml":300,"caffeine_mg":0},"coach_note":"Combined 2 photos."}"""
+            )
+        )
+
+        val res = client.analyzeMeal(
+            AnalyzeMealRequestDto(
+                mode = "photo",
+                imagesBase64 = listOf("/9j/PHOTO1=", "/9j/PHOTO2="),
+                localTime = "2026-12-13T12:30:00",
+                context = CoachContextDto(
+                    physiqueMode = "maintain",
+                    remaining = RemainingBudgetDto(1500, 100, 150, 50, 20),
+                ),
+                catalogKeys = listOf("chicken_breast"),
+            )
+        )
+        assertTrue(res.isSuccess)
+        val recordedBody = server.takeRequest().body.readUtf8()
+        assertTrue(recordedBody.contains("\"images_base64\":[\"/9j/PHOTO1=\",\"/9j/PHOTO2=\"]"))
+        assertFalse(recordedBody.contains("\"image_base64\":"))
+    }
 }

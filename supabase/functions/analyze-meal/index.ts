@@ -4,8 +4,8 @@ import { corsHeaders, jsonResponse, requireAuthUser } from "../_shared/auth.ts";
 import { AiError, requestJsonCompletion } from "../_shared/ai.ts";
 import { buildMealPrompt, normalizeMealAnalysis, parseAnalyzeMealRequest } from "../_shared/nutrition.ts";
 
-// 6 MB image as base64 (~8 MB) plus JSON context headroom.
-const MAX_BODY_BYTES = 9 * 1024 * 1024;
+// Up to 5 photos (<= 12 MB raw / ~16 MB base64) plus JSON context headroom.
+const MAX_BODY_BYTES = 18 * 1024 * 1024;
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") {
@@ -20,7 +20,7 @@ Deno.serve(async (req) => {
 
   const contentLength = Number(req.headers.get("content-length") ?? "0");
   if (contentLength > MAX_BODY_BYTES) {
-    return jsonResponse({ error: "Image too large (max 6 MB)" }, 413);
+    return jsonResponse({ error: "Images too large (max 12 MB total)" }, 413);
   }
 
   let body: unknown;
@@ -40,7 +40,7 @@ Deno.serve(async (req) => {
     const raw = await requestJsonCompletion({
       system: prompt.system,
       userText: prompt.user,
-      imageBase64: request.image_base64,
+      imagesBase64: request.images_base64,
       temperature: 0.2,
       maxTokens: 8192,
     });
@@ -50,7 +50,7 @@ Deno.serve(async (req) => {
       localTime: request.local_time,
     });
     console.log(
-      `analyze-meal ok mode=${request.mode} items=${result.items.length} chips=${result.chips.length} ms=${Date.now() - started}`,
+      `analyze-meal ok mode=${request.mode} images=${request.images_base64.length} items=${result.items.length} chips=${result.chips.length} ms=${Date.now() - started}`,
     );
     return jsonResponse(result);
   } catch (err) {

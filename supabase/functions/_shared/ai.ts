@@ -211,6 +211,7 @@ export interface JsonCompletionOptions {
   system: string;
   userText: string;
   imageBase64?: string | null;
+  imagesBase64?: string[] | null;
   temperature?: number;
   maxTokens?: number;
   model?: string;
@@ -219,14 +220,21 @@ export interface JsonCompletionOptions {
 }
 
 /**
- * Sends a (optionally multimodal) JSON-mode chat completion and returns the parsed object.
+ * Sends a (optionally multimodal, single- or multi-image) JSON-mode chat completion and returns the parsed object.
  * Uses max_tokens >= 8192 and reasoning_effort = "low" on Gemini 3.x thinking models so hidden
  * thinking tokens never starve or truncate the JSON output, and retries once on a fallback model
  * if the first reply is still unparseable.
  */
 export async function requestJsonCompletion(opts: JsonCompletionOptions): Promise<Record<string, unknown>> {
   const userContent: ChatContentPart[] = [{ type: "text", text: opts.userText }];
-  if (opts.imageBase64) userContent.push(jpegImagePart(opts.imageBase64));
+  const images = opts.imagesBase64 && opts.imagesBase64.length > 0
+    ? opts.imagesBase64
+    : opts.imageBase64
+    ? [opts.imageBase64]
+    : [];
+  for (const img of images) {
+    if (img) userContent.push(jpegImagePart(img));
+  }
 
   const messages: ChatMessage[] = [
     { role: "system", content: opts.system },

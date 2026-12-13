@@ -5,7 +5,9 @@
 //
 // No Deno APIs or network access in this module so it can be tested in isolation.
 
+export const MAX_IMAGES = 5;
 export const MAX_IMAGE_BYTES = 6 * 1024 * 1024;
+export const MAX_TOTAL_IMAGES_BYTES = 12 * 1024 * 1024;
 export const MAX_ITEMS = 12;
 export const MAX_CHIPS = 2;
 export const MAX_COACH_OPTIONS = 3;
@@ -188,6 +190,7 @@ export function normalizeCatalogKeys(raw: unknown): string[] {
 }
 
 export type ImageCheck = { ok: true; base64: string | null } | { ok: false; status: number; error: string };
+export type ImagesCheck = { ok: true; images: string[] } | { ok: false; status: number; error: string };
 
 /** Validates an optional raw-JPEG base64 payload (data: prefix tolerated and stripped). */
 export function checkImageBase64(raw: unknown, required: boolean): ImageCheck {
@@ -204,6 +207,46 @@ export function checkImageBase64(raw: unknown, required: boolean): ImageCheck {
     return { ok: false, status: 400, error: "image_base64 is not valid base64" };
   }
   return { ok: true, base64: b64 };
+}
+
+/** Validates single (`image_base64`) and/or multi-photo (`images_base64`, up to 5 images, <= 12 MB total) payloads. */
+export function checkImagesBase64(rawSingle: unknown, rawList: unknown, required: boolean): ImagesCheck {
+  const images: string[] = [];
+  if (rawList != null) {
+    if (!Array.isArray(rawList)) {
+      return { ok: false, status: 400, error: "images_base64 must be an array" };
+    }
+    if (rawList.length > MAX_IMAGES) {
+      return { ok: false, status: 400, error: `Too many images (max ${MAX_IMAGES})` };
+    }
+    for (const item of rawList) {
+      if (item == null || item === "") continue;
+      const checked = checkImageBase64(item, true);
+      if (!checked.ok) return checked;
+      if (checked.base64) images.push(checked.base64);
+    }
+  }
+  if (rawSingle != null && rawSingle !== "") {
+    const checked = checkImageBase64(rawSingle, true);
+    if (!checked.ok) return checked;
+    if (checked.base64 && !images.includes(checked.base64)) {
+      if (images.length >= MAX_IMAGES) {
+        return { ok: false, status: 400, error: `Too many images (max ${MAX_IMAGES})` };
+      }
+      images.unshift(checked.base64);
+    }
+  }
+  let totalBytes = 0;
+  for (const b64 of images) {
+    totalBytes += Math.floor((b64.length * 3) / 4);
+  }
+  if (totalBytes > MAX_TOTAL_IMAGES_BYTES) {
+    return { ok: false, status: 413, error: "Images too large (max 12 MB total)" };
+  }
+  if (required && images.length === 0) {
+    return { ok: false, status: 400, error: "image_base64 is required for this mode" };
+  }
+  return { ok: true, images };
 }
 
 export interface CurrentDraftItemInput {
@@ -263,6 +306,7 @@ export function normalizeCurrentDraft(raw: unknown, allowedKeys: Set<string>): C
 export interface AnalyzeMealRequest {
   mode: MealMode;
   image_base64: string | null;
+  images_base64: string[];
   text: string;
   meal_type: MealType | null;
   local_time: string;
@@ -278,8 +322,8 @@ export function parseAnalyzeMealRequest(body: unknown): Parsed<AnalyzeMealReques
   const mode = String(b.mode ?? "") as MealMode;
   if (!MEAL_MODES.includes(mode)) return { ok: false, status: 400, error: "mode must be photo, label, text, or refine" };
   const imgRequired = mode === "photo" || mode === "label";
-  const img = checkImageBase64(b.image_base64, imgRequired);
-  if (!img.ok) return img;
+  const imgs = checkImagesBase64(b.image_base64, b.images_base64, imgRequired);
+  if (!imgs.ok) return imgs;
   const text = sanitizeUntrusted(b.text, 1000);
   if ((mode === "text" || mode === "refine") && !text) {
     return { ok: false, status: 400, error: `text is required for ${mode} mode` };
@@ -295,7 +339,8 @@ export function parseAnalyzeMealRequest(body: unknown): Parsed<AnalyzeMealReques
     ok: true,
     value: {
       mode,
-      image_base64: img.base64,
+      image_base64: imgs.images[0] ?? null,
+      images_base64: imgs.images,
       text,
       meal_type: fallbackMt,
       local_time: cleanText(b.local_time, 40),
@@ -309,24 +354,26 @@ export function parseAnalyzeMealRequest(body: unknown): Parsed<AnalyzeMealReques
 export interface CoachAdviseRequest {
   mode: CoachMode;
   image_base64: string | null;
+  images_base64?: string[];
   question: string;
   local_time: string;
   context: CoachContext;
 }
 
-export function parseCoachAdviseRequest(body: unknown): Parsed<CoachAdviseRequest> {
+export function parseCoachAdviseRequest(body: unknown): Parsed<CoachAdviseRequest & { images_base64: string[] }> {
   const b = asObject(body);
   const mode = String(b.mode ?? "") as CoachMode;
   if (!COACH_MODES.includes(mode)) return { ok: false, status: 400, error: "mode must be gap, fridge, menu, or ask" };
-  const img = checkImageBase64(b.image_base64, mode === "fridge" || mode === "menu");
-  if (!img.ok) return img;
+  const imgs = checkImagesBase64(b.image_base64, b.images_base64, mode === "fridge" || mode === "menu");
+  if (!imgs.ok) return imgs;
   const question = sanitizeUntrusted(b.question, 1000);
   if (mode === "ask" && !question) return { ok: false, status: 400, error: "question is required for ask mode" };
   return {
     ok: true,
     value: {
       mode,
-      image_base64: img.base64,
+      image_base64: imgs.images[0] ?? null,
+      images_base64: imgs.images,
       question,
       local_time: cleanText(b.local_time, 40),
       context: normalizeContext(b.context),
@@ -414,21 +461,32 @@ const MEAL_SCHEMA = `{
 }`;
 
 export function buildMealPrompt(req: AnalyzeMealRequest): BuiltPrompt {
+  const imgCount = req.images_base64?.length ?? (req.image_base64 ? 1 : 0);
   const modeInstruction: Record<MealMode, string> = {
-    photo:
-      "The image is a photo of food. Identify each visible component and estimate its cooked/served weight in grams " +
-      "using plate size, utensils, and typical portions. Account for hidden oils, sauces, and dressings.",
-    label:
-      "The image is a packaged-food nutrition facts label. Read the per-serving values exactly. Assume one serving " +
-      "unless the user text says otherwise, and return a single item named after the product.",
+    photo: imgCount > 1
+      ? `${imgCount} photos of the meal are attached. They may show multiple dishes, sides, or drinks eaten together, ` +
+        "different angles of the same plate for portion scale, or a dish alongside its packaged food / nutrition facts label. " +
+        "Combine all distinct foods and drinks across the photos into ONE meal breakdown without double-counting the same dish " +
+        "shown from multiple angles, and use any visible nutrition label or package weight to anchor exact macros and grams. " +
+        "Account for hidden oils, sauces, and dressings."
+      : "The image is a photo of food. Identify each visible component and estimate its cooked/served weight in grams " +
+        "using plate size, utensils, and typical portions. Account for hidden oils, sauces, and dressings.",
+    label: imgCount > 1
+      ? `${imgCount} label or package photos are attached (e.g. front of pack, nutrition facts table, serving size, or multiple ` +
+        "packaged products eaten together). Combine front-of-pack product name/weight with its nutrition facts panel without " +
+        "duplicating the same product, or return one item per distinct product if multiple separate foods are shown."
+      : "The image is a packaged-food nutrition facts label. Read the per-serving values exactly. Assume one serving " +
+        "unless the user text says otherwise, and return a single item named after the product.",
     text:
       "The user described the meal in text. Parse each component and assume typical portions where unspecified.",
     refine:
-      "The user is correcting or refining an existing meal breakdown (CURRENT_DRAFT below). An image of the meal may " +
-      "also be attached for visual reference. Apply the user's requested corrections (e.g. replacing misidentified " +
-      "ingredients, adding missing items, removing wrong items, or adjusting weights) while keeping all untouched " +
-      "ingredients and their exact gram amounts intact. Return the complete updated meal JSON, with chips: [] unless " +
-      "the user's correction itself introduces a major ambiguity.",
+      `The user is correcting or refining an existing meal breakdown (CURRENT_DRAFT below). ${
+        imgCount > 1
+          ? `${imgCount} meal photos are attached for visual reference.`
+          : "An image of the meal may also be attached for visual reference."
+      } Apply the user's requested corrections (e.g. replacing misidentified ingredients, adding missing items, removing ` +
+      "wrong items, or adjusting weights) while keeping all untouched ingredients and their exact gram amounts intact. " +
+      "Return the complete updated meal JSON, with chips: [] unless the user's correction itself introduces a major ambiguity.",
   };
 
   const system = [
@@ -443,7 +501,7 @@ export function buildMealPrompt(req: AnalyzeMealRequest): BuiltPrompt {
     "- drink: water_ml counts water from beverages (water, coffee, tea, milk, soda); caffeine_mg from coffee, tea, energy drinks, cola. Use 0 when none.",
     "- coach_note: at most 2 short sentences, encouraging and specific to the remaining budget, training day, and custom goals. No moralizing.",
     "- confidence reflects how certain the identification and portions are.",
-    "- If the image is not food or is unreadable, return items: [], confidence: 0, and explain briefly in coach_note.",
+    "- If the image(s) are not food or are unreadable, return items: [], confidence: 0, and explain briefly in coach_note.",
     "",
     SAFETY_RULE,
   ].join("\n");
@@ -493,17 +551,23 @@ const COACH_SCHEMA = `{
 }`;
 
 export function buildCoachPrompt(req: CoachAdviseRequest): BuiltPrompt {
+  const imgCount = req.images_base64?.length ?? (req.image_base64 ? 1 : 0);
   const modeInstruction: Record<CoachMode, string> = {
     gap:
       "Suggest concrete meals or snacks that close today's remaining macro gap, favoring foods that also cover the " +
       "7-day micronutrient gaps. On training days place more carbs around the session; on rest days lean on protein, " +
       "fiber, and vegetables.",
-    fridge:
-      "The image shows the user's fridge or pantry. Suggest meals using ONLY ingredients visible in the image plus " +
-      "basic staples (oil, salt, spices). Name the visible ingredients you use.",
-    menu:
-      "The image shows a restaurant menu. Recommend the best-fitting dishes exactly as named on the menu, with simple " +
-      "modifications (sauce on the side, swap fries for salad) and realistic restaurant-portion macro estimates.",
+    fridge: imgCount > 1
+      ? `${imgCount} photos of the user's fridge, freezer, or pantry are attached. Suggest meals using ONLY ingredients ` +
+        "visible across the attached photos plus basic staples (oil, salt, spices). Name the visible ingredients you use."
+      : "The image shows the user's fridge or pantry. Suggest meals using ONLY ingredients visible in the image plus " +
+        "basic staples (oil, salt, spices). Name the visible ingredients you use.",
+    menu: imgCount > 1
+      ? `${imgCount} photos/pages of a restaurant menu are attached. Consider dishes across all attached menu pages and ` +
+        "recommend the best-fitting dishes exactly as named on the menu, with simple modifications (sauce on the side, swap " +
+        "fries for salad) and realistic restaurant-portion macro estimates."
+      : "The image shows a restaurant menu. Recommend the best-fitting dishes exactly as named on the menu, with simple " +
+        "modifications (sauce on the side, swap fries for salad) and realistic restaurant-portion macro estimates.",
     ask:
       "Answer the user's question in the headline (max 2 sentences) and, when useful, give options that act on it.",
   };

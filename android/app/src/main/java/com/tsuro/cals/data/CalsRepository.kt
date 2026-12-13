@@ -628,16 +628,23 @@ class CalsRepository(
 
     suspend fun analyzeMealWithAi(
         mode: String,
-        imageBase64: String?,
+        imageBase64: String? = null,
         text: String?,
         mealTypeHint: String?,
         context: CoachContextDto,
         currentDraft: com.tsuro.cals.data.remote.RefineDraftDto? = null,
+        imagesBase64: List<String> = emptyList(),
     ): Result<MealDraft> {
         val localTime = DateTimeFormatter.ISO_LOCAL_DATE_TIME.format(LocalDateTime.now())
+        val allImages = when {
+            imagesBase64.isNotEmpty() -> imagesBase64
+            !imageBase64.isNullOrBlank() -> listOf(imageBase64)
+            else -> emptyList()
+        }
         val req = AnalyzeMealRequestDto(
             mode = mode,
-            imageBase64 = imageBase64,
+            imageBase64 = if (allImages.size == 1) allImages.first() else null,
+            imagesBase64 = if (allImages.size > 1) allImages else null,
             text = text,
             mealType = mealTypeHint,
             localTime = localTime,
@@ -666,7 +673,7 @@ class CalsRepository(
     suspend fun refineMealWithAi(
         draft: MealDraft,
         correctionText: String,
-        pendingImageBase64: String?,
+        pendingImagesBase64: List<String>,
         context: CoachContextDto,
     ): Result<MealDraft> {
         val materialized = MealMath.materializeForRefine(draft, catalog)
@@ -678,11 +685,11 @@ class CalsRepository(
         )
         return analyzeMealWithAi(
             mode = "refine",
-            imageBase64 = pendingImageBase64,
             text = correctionText,
             mealTypeHint = materialized.mealType,
             context = context,
             currentDraft = dto,
+            imagesBase64 = pendingImagesBase64,
         ).map { updated ->
             updated.copy(
                 portionPct = draft.portionPct,
@@ -693,14 +700,21 @@ class CalsRepository(
 
     suspend fun askCoachWithAi(
         mode: String,
-        imageBase64: String?,
+        imageBase64: String? = null,
         question: String?,
         context: CoachContextDto,
+        imagesBase64: List<String> = emptyList(),
     ): Result<CoachAdviseResponseDto> {
         val localTime = DateTimeFormatter.ISO_LOCAL_DATE_TIME.format(LocalDateTime.now())
+        val allImages = when {
+            imagesBase64.isNotEmpty() -> imagesBase64
+            !imageBase64.isNullOrBlank() -> listOf(imageBase64)
+            else -> emptyList()
+        }
         val req = CoachAdviseRequestDto(
             mode = mode,
-            imageBase64 = imageBase64,
+            imageBase64 = if (allImages.size == 1) allImages.first() else null,
+            imagesBase64 = if (allImages.size > 1) allImages else null,
             question = question,
             localTime = localTime,
             context = context,

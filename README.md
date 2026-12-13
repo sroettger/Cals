@@ -35,7 +35,10 @@ Deletes of meals/favorites are soft (`deleted_at`). There are intentionally no `
 `analyze-meal` request:
 
 ```json
-{ "mode": "photo|label|text|refine", "image_base64": "<jpeg base64, no data: prefix, ≤ 6 MB>", "text": "...",
+{ "mode": "photo|label|text|refine",
+  "image_base64": "<jpeg base64, no data: prefix, ≤ 6 MB>",
+  "images_base64": ["<jpeg base64>", "... (≤ 5 images, ≤ 6 MB each, ≤ 12 MB total)"],
+  "text": "...",
   "meal_type": "breakfast|lunch|dinner|snack", "local_time": "2026-12-06T12:30:00",
   "current_draft": { "title": "...", "meal_type": "breakfast", "items": [], "drink": { "water_ml": 0, "caffeine_mg": 0 } },
   "context": { "physique_mode": "cut|maintain|lean_gain", "training_goals": [], "is_training_day": true,
@@ -49,10 +52,10 @@ Response: `{ title, meal_type, confidence, items[≤12]{name, catalog_key|null, 
 chips[≤2]{id, question, options[2-3]{label, kcal_delta, protein_delta, carbs_delta, fat_delta, default}}, drink{water_ml, caffeine_mg}, coach_note }`.
 `catalog_key` is always one of the supplied `catalog_keys` or `null`; every chip has exactly one default whose deltas are 0.
 
-`coach-advise` request: `{ mode: "gap|fridge|menu|ask", image_base64?, question?, context: { ...as above, micro_gaps: [{nutrient, pct_of_target}], recent_meals: [], supplements: [] } }`
+`coach-advise` request: `{ mode: "gap|fridge|menu|ask", image_base64?, images_base64?[≤5], question?, context: { ...as above, micro_gaps: [{nutrient, pct_of_target}], recent_meals: [], supplements: [] } }`
 → `{ headline, options[≤3]{title, description, kcal, protein_g, carbs_g, fat_g, fiber_g, why}, grocery_picks[≤3]{ingredient, reason}, safety_note|null }`.
 
-Errors are `{ "error": "..." }` with 400 (invalid request), 401, 413 (image > 6 MB), 429 (AI busy) or 502 (AI failure).
+Errors are `{ "error": "..." }` with 400 (invalid request / > 5 images), 401, 413 (image > 6 MB or total > 12 MB), 429 (AI busy) or 502 (AI failure).
 
 ## Setup & Deployment
 

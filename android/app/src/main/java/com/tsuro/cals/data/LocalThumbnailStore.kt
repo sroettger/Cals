@@ -100,17 +100,16 @@ class LocalThumbnailStore(private val appContext: Context) {
         val uploadBitmap = scaleDown(upright, maxEdge = 1280)
         val jpegOut = ByteArrayOutputStream()
         uploadBitmap.compress(Bitmap.CompressFormat.JPEG, 80, jpegOut)
+        // Keep each photo under ~850 KB raw so up to 5 detailed photos upload quickly and well within Edge limits
+        if (jpegOut.size() > 850_000) {
+            jpegOut.reset()
+            uploadBitmap.compress(Bitmap.CompressFormat.JPEG, 68, jpegOut)
+        }
         val jpegBase64 = Base64.getEncoder().encodeToString(jpegOut.toByteArray())
 
         val thumbBitmap = scaleDown(upright, maxEdge = 384)
         val webpOut = ByteArrayOutputStream()
-        @Suppress("DEPRECATION")
-        val webpFormat = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            Bitmap.CompressFormat.WEBP_LOSSY
-        } else {
-            Bitmap.CompressFormat.WEBP
-        }
-        thumbBitmap.compress(webpFormat, 78, webpOut)
+        thumbBitmap.compress(webpCompressFormat(), 78, webpOut)
 
         if (uploadBitmap !== upright) uploadBitmap.recycle()
         if (thumbBitmap !== upright) thumbBitmap.recycle()
@@ -121,6 +120,84 @@ class LocalThumbnailStore(private val appContext: Context) {
             localThumbWebpBytes = webpOut.toByteArray(),
         )
     }
+
+    /**
+     * Produces a single local WebP thumbnail from 1..N captured thumbnails (1 photo as-is; 2-4+ photos
+     * stitched into a crisp 384x384 center-cropped grid collage on device).
+     */
+    fun mergeThumbnailsWebp(thumbs: List<ByteArray>): ByteArray? {
+        if (thumbs.isEmpty()) return null
+        if (thumbs.size == 1) return thumbs.first()
+
+        val decoded = thumbs.take(4).mapNotNull { bytes ->
+            runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
+        }
+        if (decoded.size <= 1) {
+            decoded.forEach { it.recycle() }
+            return thumbs.first()
+        }
+
+        val size = 384
+        val gap = 4
+        val half = (size - gap) / 2
+        val collage = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(collage)
+        canvas.drawColor(0xFF0D1115.toInt())
+
+        val tiles: List<android.graphics.Rect> = when (decoded.size) {
+            2 -> listOf(
+                android.graphics.Rect(0, 0, half, size),
+                android.graphics.Rect(half + gap, 0, size, size),
+            )
+            3 -> listOf(
+                android.graphics.Rect(0, 0, half, size),
+                android.graphics.Rect(half + gap, 0, size, half),
+                android.graphics.Rect(half + gap, half + gap, size, size),
+            )
+            else -> listOf(
+                android.graphics.Rect(0, 0, half, half),
+                android.graphics.Rect(half + gap, 0, size, half),
+                android.graphics.Rect(0, half + gap, half, size),
+                android.graphics.Rect(half + gap, half + gap, size, size),
+            )
+        }
+
+        val paint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
+        decoded.zip(tiles).forEach { (bmp, dst) ->
+            drawCenterCrop(canvas, bmp, dst, paint)
+        }
+        decoded.forEach { it.recycle() }
+
+        val out = ByteArrayOutputStream()
+        collage.compress(webpCompressFormat(), 80, out)
+        collage.recycle()
+        return out.toByteArray()
+    }
+
+    private fun drawCenterCrop(
+        canvas: android.graphics.Canvas,
+        bmp: Bitmap,
+        dst: android.graphics.Rect,
+        paint: android.graphics.Paint,
+    ) {
+        val dstW = dst.width().toFloat().coerceAtLeast(1f)
+        val dstH = dst.height().toFloat().coerceAtLeast(1f)
+        val scale = maxOf(dstW / bmp.width.toFloat(), dstH / bmp.height.toFloat())
+        val cropW = (dstW / scale).toInt().coerceIn(1, bmp.width)
+        val cropH = (dstH / scale).toInt().coerceIn(1, bmp.height)
+        val left = ((bmp.width - cropW) / 2).coerceAtLeast(0)
+        val top = ((bmp.height - cropH) / 2).coerceAtLeast(0)
+        val src = android.graphics.Rect(left, top, left + cropW, top + cropH)
+        canvas.drawBitmap(bmp, src, dst, paint)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun webpCompressFormat(): Bitmap.CompressFormat =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Bitmap.CompressFormat.WEBP_LOSSY
+        } else {
+            Bitmap.CompressFormat.WEBP
+        }
 
     private fun readExifRotation(bytes: ByteArray): Int = runCatching {
         val exif = ExifInterface(ByteArrayInputStream(bytes))

@@ -106,3 +106,22 @@ Deno.test("requestJsonCompletion sets reasoning_effort=low, max_tokens>=8192, an
   assertEquals(captured[0].body.reasoning_effort, "low");
   assertEquals(captured[0].body.max_tokens, 8192);
 });
+
+Deno.test("requestJsonCompletion attaches all images in imagesBase64 in order", async () => {
+  const captured: Captured[] = [];
+  const out = await requestJsonCompletion({
+    system: "sys",
+    userText: "analyze 3 photos",
+    imagesBase64: ["/9j/ONE=", "/9j/TWO=", "/9j/THREE="],
+    apiKey: "test-key",
+    fetchImpl: mockFetch([{ status: 200, body: okReply('{"title":"Full Lunch"}') }], captured),
+  });
+  assertEquals(out, { title: "Full Lunch" });
+  const body = captured[0].body as { messages: Array<{ content: unknown }> };
+  const userParts = body.messages[1].content as Array<{ type: string; image_url?: { url: string } }>;
+  assertEquals(userParts.length, 4);
+  assertEquals(userParts[0].type, "text");
+  assertEquals(userParts[1].image_url?.url, "data:image/jpeg;base64,/9j/ONE=");
+  assertEquals(userParts[2].image_url?.url, "data:image/jpeg;base64,/9j/TWO=");
+  assertEquals(userParts[3].image_url?.url, "data:image/jpeg;base64,/9j/THREE=");
+});

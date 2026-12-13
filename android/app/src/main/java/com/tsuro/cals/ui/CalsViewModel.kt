@@ -89,19 +89,24 @@ data class DeckUiState(
 data class LogMealUiState(
     val analyzing: Boolean = false,
     val refining: Boolean = false,
+    val stagingPhotosBusy: Boolean = false,
+    val stagedPhotos: List<com.tsuro.cals.ui.components.StagedPhoto> = emptyList(),
     val error: String? = null,
     val editingMealId: String? = null,
     val sourceFavoriteId: String? = null,
     val editingFavoriteTemplateId: String? = null,
     val draft: MealDraft? = null,
     val pendingThumbBytes: ByteArray? = null,
-    /** Transient in-memory JPEG base64 kept only while reviewing a fresh capture so AI corrections can re-inspect the photo. */
-    val pendingUploadJpegBase64: String? = null,
+    val pendingThumbBytesList: List<ByteArray> = emptyList(),
+    /** Transient in-memory JPEG base64 list kept only while reviewing a fresh capture so AI corrections can re-inspect all uploaded photos. */
+    val pendingUploadJpegsBase64: List<String> = emptyList(),
     val liveTotals: NutrientAmounts = NutrientAmounts.ZERO,
 )
 
 data class CoachUiState(
     val loading: Boolean = false,
+    val stagingPhotosBusy: Boolean = false,
+    val stagedPhotos: List<com.tsuro.cals.ui.components.StagedPhoto> = emptyList(),
     val error: String? = null,
     val activeMode: String = "gap",
     val advice: CoachAdviseResponseDto? = null,
@@ -707,9 +712,9 @@ class CalsViewModel(application: Application) : AndroidViewModel(application) {
                 onSuccess = { cap ->
                     runMealAi(
                         mode = mode,
-                        imageBase64 = cap.uploadJpegBase64,
+                        imagesBase64 = listOf(cap.uploadJpegBase64),
                         text = extraNotes.ifBlank { null },
-                        thumbBytes = cap.localThumbWebpBytes,
+                        thumbBytesList = listOf(cap.localThumbWebpBytes),
                     )
                 },
                 onFailure = { err ->
@@ -719,21 +724,91 @@ class CalsViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun analyzePickedUri(uri: Uri, mode: String, extraNotes: String) {
+    fun stageMealCapturedFile(file: File) {
         viewModelScope.launch {
-            _logSheet.update { it.copy(analyzing = true, error = null) }
-            container.thumbnailStore.processFromUri(uri).fold(
+            _logSheet.update { it.copy(stagingPhotosBusy = true, error = null) }
+            val processed = container.thumbnailStore.processFromFile(file)
+            runCatching { file.delete() }
+            processed.fold(
                 onSuccess = { cap ->
-                    runMealAi(
-                        mode = mode,
-                        imageBase64 = cap.uploadJpegBase64,
-                        text = extraNotes.ifBlank { null },
-                        thumbBytes = cap.localThumbWebpBytes,
-                    )
+                    _logSheet.update { cur ->
+                        if (cur.stagedPhotos.size >= com.tsuro.cals.ui.components.MAX_UPLOAD_PHOTOS) {
+                            cur.copy(stagingPhotosBusy = false)
+                        } else {
+                            val item = com.tsuro.cals.ui.components.StagedPhoto(
+                                id = java.util.UUID.randomUUID().toString(),
+                                uploadJpegBase64 = cap.uploadJpegBase64,
+                                thumbWebpBytes = cap.localThumbWebpBytes,
+                            )
+                            cur.copy(stagingPhotosBusy = false, stagedPhotos = cur.stagedPhotos + item)
+                        }
+                    }
                 },
                 onFailure = { err ->
-                    _logSheet.update { it.copy(analyzing = false, error = err.message ?: "Could not read image") }
+                    _logSheet.update { it.copy(stagingPhotosBusy = false, error = err.message ?: "Could not process photo") }
                 },
+            )
+        }
+    }
+
+    fun stageMealPickedUris(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            val existingCount = _logSheet.value.stagedPhotos.size
+            val slots = (com.tsuro.cals.ui.components.MAX_UPLOAD_PHOTOS - existingCount).coerceAtLeast(0)
+            if (slots == 0) {
+                _snackbarMessage.value = "Up to ${com.tsuro.cals.ui.components.MAX_UPLOAD_PHOTOS} photos can be analyzed together"
+                return@launch
+            }
+            if (uris.size > slots) {
+                _snackbarMessage.value = "Added first $slots photo(s) (max ${com.tsuro.cals.ui.components.MAX_UPLOAD_PHOTOS} per meal)"
+            }
+            _logSheet.update { it.copy(stagingPhotosBusy = true, error = null) }
+            val added = ArrayList<com.tsuro.cals.ui.components.StagedPhoto>()
+            var lastErr: String? = null
+            for (uri in uris.take(slots)) {
+                container.thumbnailStore.processFromUri(uri).fold(
+                    onSuccess = { cap ->
+                        added += com.tsuro.cals.ui.components.StagedPhoto(
+                            id = java.util.UUID.randomUUID().toString(),
+                            uploadJpegBase64 = cap.uploadJpegBase64,
+                            thumbWebpBytes = cap.localThumbWebpBytes,
+                        )
+                    },
+                    onFailure = { err ->
+                        lastErr = err.message ?: "Could not read image"
+                    },
+                )
+            }
+            _logSheet.update { cur ->
+                val merged = (cur.stagedPhotos + added).take(com.tsuro.cals.ui.components.MAX_UPLOAD_PHOTOS)
+                cur.copy(
+                    stagingPhotosBusy = false,
+                    stagedPhotos = merged,
+                    error = if (added.isEmpty()) lastErr else cur.error,
+                )
+            }
+        }
+    }
+
+    fun removeMealStagedPhoto(id: String) {
+        _logSheet.update { cur -> cur.copy(stagedPhotos = cur.stagedPhotos.filterNot { it.id == id }) }
+    }
+
+    fun clearMealStagedPhotos() {
+        _logSheet.update { cur -> cur.copy(stagedPhotos = emptyList()) }
+    }
+
+    fun analyzeStagedMealPhotos(mode: String, extraNotes: String) {
+        val staged = _logSheet.value.stagedPhotos
+        if (staged.isEmpty()) return
+        viewModelScope.launch {
+            _logSheet.update { it.copy(analyzing = true, error = null) }
+            runMealAi(
+                mode = mode,
+                imagesBase64 = staged.map { it.uploadJpegBase64 },
+                text = extraNotes.ifBlank { null },
+                thumbBytesList = staged.map { it.thumbWebpBytes },
             )
         }
     }
@@ -742,30 +817,34 @@ class CalsViewModel(application: Application) : AndroidViewModel(application) {
         if (text.isBlank()) return
         viewModelScope.launch {
             _logSheet.update { it.copy(analyzing = true, error = null) }
-            runMealAi(mode = "text", imageBase64 = null, text = text.trim(), thumbBytes = null)
+            runMealAi(mode = "text", imagesBase64 = emptyList(), text = text.trim(), thumbBytesList = emptyList())
         }
     }
 
     private suspend fun runMealAi(
         mode: String,
-        imageBase64: String?,
+        imagesBase64: List<String>,
         text: String?,
-        thumbBytes: ByteArray?,
+        thumbBytesList: List<ByteArray>,
     ) {
         val ctx = buildCoachContext()
         repo.analyzeMealWithAi(
             mode = mode,
-            imageBase64 = imageBase64,
             text = text,
             mealTypeHint = null,
             context = ctx,
+            imagesBase64 = imagesBase64,
         ).fold(
             onSuccess = { draft ->
+                val mergedThumb = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    container.thumbnailStore.mergeThumbnailsWebp(thumbBytesList)
+                }
                 _logSheet.value = LogMealUiState(
                     analyzing = false,
                     draft = draft,
-                    pendingThumbBytes = thumbBytes,
-                    pendingUploadJpegBase64 = imageBase64,
+                    pendingThumbBytes = mergedThumb,
+                    pendingThumbBytesList = thumbBytesList,
+                    pendingUploadJpegsBase64 = imagesBase64,
                     liveTotals = MealMath.totals(draft, catalog),
                 )
                 persistPendingDraft(editingMealId = null, draft = draft)
@@ -780,7 +859,7 @@ class CalsViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * Applies a free-text user correction (e.g. "That's quark not sour cream, swap cheddar for 40g Gruyere")
-     * against the current draft via Gemini, re-sending the in-memory meal photo when available.
+     * against the current draft via Gemini, re-sending all in-memory meal photos when available.
      */
     fun refineDraftWithAi(instruction: String, onSuccessClear: () -> Unit = {}) {
         val cleanInstruction = instruction.trim()
@@ -793,17 +872,17 @@ class CalsViewModel(application: Application) : AndroidViewModel(application) {
             _logSheet.update { it.copy(refining = true, error = null) }
             val result = if (curDraft.items.isEmpty()) {
                 repo.analyzeMealWithAi(
-                    mode = "text",
-                    imageBase64 = null,
+                    mode = if (st.pendingUploadJpegsBase64.isNotEmpty()) "photo" else "text",
                     text = cleanInstruction,
                     mealTypeHint = curDraft.mealType,
                     context = buildCoachContext(),
+                    imagesBase64 = st.pendingUploadJpegsBase64,
                 )
             } else {
                 repo.refineMealWithAi(
                     draft = curDraft,
                     correctionText = cleanInstruction,
-                    pendingImageBase64 = st.pendingUploadJpegBase64,
+                    pendingImagesBase64 = st.pendingUploadJpegsBase64,
                     context = buildCoachContext(),
                 )
             }
@@ -1092,36 +1171,125 @@ class CalsViewModel(application: Application) : AndroidViewModel(application) {
 
     fun requestCoachFromImageFile(file: File, mode: String, note: String) {
         viewModelScope.launch {
-            _coachSheet.value = CoachUiState(loading = true, activeMode = mode)
+            _coachSheet.update { it.copy(loading = true, activeMode = mode, error = null) }
             val processed = container.thumbnailStore.processFromFile(file)
             runCatching { file.delete() }
             processed.fold(
                 onSuccess = { cap ->
-                    // Transiently forward JPEG base64 to Gemini; fridge/menu photos are not even saved as thumbnails.
-                    repo.askCoachWithAi(mode, cap.uploadJpegBase64, note.ifBlank { null }, buildCoachContext()).fold(
-                        onSuccess = { _coachSheet.value = CoachUiState(loading = false, activeMode = mode, advice = it) },
-                        onFailure = { _coachSheet.value = CoachUiState(loading = false, activeMode = mode, error = it.message) },
+                    // Transiently forward JPEG base64 to Gemini; fridge/menu photos are never saved as thumbnails.
+                    repo.askCoachWithAi(
+                        mode = mode,
+                        question = note.ifBlank { null },
+                        context = buildCoachContext(),
+                        imagesBase64 = listOf(cap.uploadJpegBase64),
+                    ).fold(
+                        onSuccess = {
+                            _coachSheet.value = CoachUiState(loading = false, activeMode = mode, advice = it)
+                        },
+                        onFailure = {
+                            _coachSheet.update { cur -> cur.copy(loading = false, activeMode = mode, error = it.message) }
+                        },
                     )
                 },
                 onFailure = { err ->
-                    _coachSheet.value = CoachUiState(loading = false, activeMode = mode, error = err.message)
+                    _coachSheet.update { cur -> cur.copy(loading = false, activeMode = mode, error = err.message) }
                 },
             )
         }
     }
 
-    fun requestCoachFromUri(uri: Uri, mode: String, note: String) {
+    fun stageCoachCapturedFile(file: File) {
         viewModelScope.launch {
-            _coachSheet.value = CoachUiState(loading = true, activeMode = mode)
-            container.thumbnailStore.processFromUri(uri).fold(
+            _coachSheet.update { it.copy(stagingPhotosBusy = true, error = null) }
+            val processed = container.thumbnailStore.processFromFile(file)
+            runCatching { file.delete() }
+            processed.fold(
                 onSuccess = { cap ->
-                    repo.askCoachWithAi(mode, cap.uploadJpegBase64, note.ifBlank { null }, buildCoachContext()).fold(
-                        onSuccess = { _coachSheet.value = CoachUiState(loading = false, activeMode = mode, advice = it) },
-                        onFailure = { _coachSheet.value = CoachUiState(loading = false, activeMode = mode, error = it.message) },
-                    )
+                    _coachSheet.update { cur ->
+                        if (cur.stagedPhotos.size >= com.tsuro.cals.ui.components.MAX_UPLOAD_PHOTOS) {
+                            cur.copy(stagingPhotosBusy = false)
+                        } else {
+                            val item = com.tsuro.cals.ui.components.StagedPhoto(
+                                id = java.util.UUID.randomUUID().toString(),
+                                uploadJpegBase64 = cap.uploadJpegBase64,
+                                thumbWebpBytes = cap.localThumbWebpBytes,
+                            )
+                            cur.copy(stagingPhotosBusy = false, stagedPhotos = cur.stagedPhotos + item)
+                        }
+                    }
                 },
                 onFailure = { err ->
-                    _coachSheet.value = CoachUiState(loading = false, activeMode = mode, error = err.message)
+                    _coachSheet.update { it.copy(stagingPhotosBusy = false, error = err.message ?: "Could not process photo") }
+                },
+            )
+        }
+    }
+
+    fun stageCoachPickedUris(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            val existingCount = _coachSheet.value.stagedPhotos.size
+            val slots = (com.tsuro.cals.ui.components.MAX_UPLOAD_PHOTOS - existingCount).coerceAtLeast(0)
+            if (slots == 0) {
+                _snackbarMessage.value = "Up to ${com.tsuro.cals.ui.components.MAX_UPLOAD_PHOTOS} photos can be scanned together"
+                return@launch
+            }
+            if (uris.size > slots) {
+                _snackbarMessage.value = "Added first $slots photo(s) (max ${com.tsuro.cals.ui.components.MAX_UPLOAD_PHOTOS})"
+            }
+            _coachSheet.update { it.copy(stagingPhotosBusy = true, error = null) }
+            val added = ArrayList<com.tsuro.cals.ui.components.StagedPhoto>()
+            var lastErr: String? = null
+            for (uri in uris.take(slots)) {
+                container.thumbnailStore.processFromUri(uri).fold(
+                    onSuccess = { cap ->
+                        added += com.tsuro.cals.ui.components.StagedPhoto(
+                            id = java.util.UUID.randomUUID().toString(),
+                            uploadJpegBase64 = cap.uploadJpegBase64,
+                            thumbWebpBytes = cap.localThumbWebpBytes,
+                        )
+                    },
+                    onFailure = { err ->
+                        lastErr = err.message ?: "Could not read image"
+                    },
+                )
+            }
+            _coachSheet.update { cur ->
+                val merged = (cur.stagedPhotos + added).take(com.tsuro.cals.ui.components.MAX_UPLOAD_PHOTOS)
+                cur.copy(
+                    stagingPhotosBusy = false,
+                    stagedPhotos = merged,
+                    error = if (added.isEmpty()) lastErr else cur.error,
+                )
+            }
+        }
+    }
+
+    fun removeCoachStagedPhoto(id: String) {
+        _coachSheet.update { cur -> cur.copy(stagedPhotos = cur.stagedPhotos.filterNot { it.id == id }) }
+    }
+
+    fun clearCoachStagedPhotos() {
+        _coachSheet.update { cur -> cur.copy(stagedPhotos = emptyList()) }
+    }
+
+    fun requestCoachFromStagedPhotos(mode: String, note: String) {
+        val staged = _coachSheet.value.stagedPhotos
+        if (staged.isEmpty()) return
+        viewModelScope.launch {
+            _coachSheet.update { it.copy(loading = true, activeMode = mode, error = null) }
+            repo.askCoachWithAi(
+                mode = mode,
+                question = note.ifBlank { null },
+                context = buildCoachContext(),
+                imagesBase64 = staged.map { it.uploadJpegBase64 },
+            ).fold(
+                onSuccess = {
+                    _coachSheet.value = CoachUiState(loading = false, activeMode = mode, advice = it)
+                },
+                onFailure = { err ->
+                    // Preserve staged photos on failure so the user can retry in 1 tap
+                    _coachSheet.update { cur -> cur.copy(loading = false, activeMode = mode, error = err.message) }
                 },
             )
         }

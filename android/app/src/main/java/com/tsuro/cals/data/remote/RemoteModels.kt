@@ -142,6 +142,7 @@ data class AnalyzeMealRequestDto(
     /** "photo" | "label" | "text" | "refine" */
     val mode: String,
     @SerialName("image_base64") val imageBase64: String? = null,
+    @SerialName("images_base64") val imagesBase64: List<String>? = null,
     val text: String? = null,
     @SerialName("meal_type") val mealType: String? = null,
     @SerialName("local_time") val localTime: String,
@@ -166,6 +167,7 @@ data class CoachAdviseRequestDto(
     /** "gap" | "fridge" | "menu" | "ask" */
     val mode: String,
     @SerialName("image_base64") val imageBase64: String? = null,
+    @SerialName("images_base64") val imagesBase64: List<String>? = null,
     val question: String? = null,
     @SerialName("local_time") val localTime: String,
     val context: CoachContextDto,
