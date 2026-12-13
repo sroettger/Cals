@@ -6,11 +6,11 @@
 // logs request payloads; use redactForLog() if a payload ever needs to be printed.
 
 const DEFAULT_AI_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
-export const DEFAULT_AI_MODEL = "gemini-3.5-flash";
+export const DEFAULT_AI_MODEL = "gemini-4-neon";
 export const GEMINI_FALLBACK_MODELS = [
-  "gemini-3.5-flash",
+  "gemini-4-neon",
+  "gemini-4-hydrogen",
   "gemini-3.5-flash-lite",
-  "gemini-3.1-flash-lite",
 ] as const;
 
 const DEPRECATED_GEMINI_MODELS = new Set([
